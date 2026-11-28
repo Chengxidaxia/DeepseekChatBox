@@ -502,13 +502,32 @@ function createCpl(opts = {}) {
 
   /* ------------------------------ 依赖排序 ------------------------------ */
 
+  /** unsigned long long 比较（uniqueVersion 统一是字符串，直接相减会掉精度） */
+  function cmpUll(a, b) {
+    try {
+      const x = BigInt(String(a ?? 0));
+      const y = BigInt(String(b ?? 0));
+      return x < y ? -1 : x > y ? 1 : 0;
+    } catch { return String(a ?? '').localeCompare(String(b ?? '')); }
+  }
+
+  /**
+   * 依赖校验 + 拓扑排序。
+   *
+   * @param {Array} list 全部已装插件，**必须包含被禁用的那些**：
+   *   前置被禁用时要能报出「前置 X 已被禁用」，而不是当成没装（以前就是后者，提示误导）。
+   *   是否真的加载由调用方按 rt.enabled 决定。
+   * @returns {{order:Array, blocked:Map<string,string>, problems:string[]}}
+   *   blocked: ns → 不该加载的原因；会沿 requires 传递（前置不可用，依赖它的也不可用）。
+   */
   function resolveOrder(list) {
     const byNs = new Map(list.map((p) => [p.meta.ns, p]));
     const edges = new Map(list.map((p) => [p.meta.ns, new Set()]));
     const indeg = new Map(list.map((p) => [p.meta.ns, 0]));
     const problems = [];
+    const blocked = new Map();
 
-    const addEdge = (from, to, why) => {
+    const addEdge = (from, to) => {
       if (from === to || !edges.has(from) || !edges.has(to)) return;
       if (edges.get(from).has(to)) return;
       edges.get(from).add(to);
@@ -517,38 +536,51 @@ function createCpl(opts = {}) {
 
     for (const p of list) {
       const me = p.meta.ns;
-      for (const ref of p.meta.requires) {
+      for (const ref of p.meta.requires || []) {
         const r = tryParseRef(ref);
-        if (!r) { problems.push(`${me}: requires 无法解析 ${ref}`); continue; }
-        const dep = byNs.get(r.ns);
-        if (!dep) { problems.push(`${me}: 缺少前置插件 ${r.ns}`); p.missing = p.missing || []; p.missing.push(r.ns); continue; }
-        if (!matchVersion(r, dep.meta.uniqueVersion)) {
-          problems.push(`${me}: 前置 ${r.ns} 版本不满足 ${r.range?.text}`);
-          p.missing = p.missing || []; p.missing.push(`${r.ns}@${r.range?.text}`);
+        if (!r) {
+          problems.push(`${me}: requires 无法解析 ${ref}`);
+          blocked.set(me, `前置声明无法解析：${ref}`);
           continue;
         }
-        addEdge(r.ns, me, 'requires');
+        const dep = byNs.get(r.ns);
+        if (!dep) {
+          problems.push(`${me}: 缺少前置插件 ${r.ns}`);
+          blocked.set(me, `缺少前置插件 ${r.ns}`);
+          continue;
+        }
+        if (!matchVersion(r, dep.meta.uniqueVersion)) {
+          problems.push(`${me}: 前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${dep.meta.uniqueVersion}）`);
+          blocked.set(me, `前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${dep.meta.uniqueVersion}）`);
+          continue;
+        }
+        if (!dep.enabled) {
+          problems.push(`${me}: 前置 ${r.ns} 已被禁用`);
+          blocked.set(me, `前置 ${r.ns} 已被禁用`);
+        }
+        addEdge(r.ns, me);
       }
-      for (const ref of p.meta.loadAfter) {
+      // loadAfter / loadBefore 只是顺序偏好：对方不在就不加边，不算错误
+      for (const ref of p.meta.loadAfter || []) {
         const r = tryParseRef(ref);
-        if (r && byNs.has(r.ns)) addEdge(r.ns, me, 'loadAfter');
+        if (r && byNs.has(r.ns)) addEdge(r.ns, me);
       }
-      for (const ref of p.meta.loadBefore) {
+      for (const ref of p.meta.loadBefore || []) {
         const r = tryParseRef(ref);
-        if (r && byNs.has(r.ns)) addEdge(me, r.ns, 'loadBefore');
+        if (r && byNs.has(r.ns)) addEdge(me, r.ns);
       }
     }
 
     // conflicts 检查
     for (const p of list) {
-      for (const ref of p.meta.conflicts) {
+      for (const ref of p.meta.conflicts || []) {
         const r = tryParseRef(ref);
         if (r && byNs.has(r.ns)) problems.push(`${p.meta.ns}: 与 ${r.ns} 声明冲突`);
       }
     }
 
     const ready = list.filter((p) => indeg.get(p.meta.ns) === 0)
-      .sort((a, b) => (a.meta.uniqueVersion - b.meta.uniqueVersion) || a.meta.ns.localeCompare(b.meta.ns));
+      .sort((a, b) => cmpUll(a.meta.uniqueVersion, b.meta.uniqueVersion) || a.meta.ns.localeCompare(b.meta.ns));
     const out = [];
     while (ready.length) {
       const cur = ready.shift();
@@ -564,9 +596,30 @@ function createCpl(opts = {}) {
     if (out.length !== list.length) {
       const cyc = list.filter((p) => !out.includes(p)).map((p) => p.meta.ns);
       problems.push(`循环依赖：${cyc.join(' → ')}`);
+      // 环里的每一个都不许加载，否则就是在用没准备好的对方
+      for (const ns of cyc) blocked.set(ns, `循环依赖：${cyc.join(' → ')}`);
       out.push(...list.filter((p) => !out.includes(p)));
     }
-    return { order: out, problems };
+
+    // 传递阻塞：A 依赖 B，B 不可用 → A 也不可用
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const p of list) {
+        const me = p.meta.ns;
+        if (blocked.has(me)) continue;
+        for (const ref of p.meta.requires || []) {
+          const r = tryParseRef(ref);
+          if (r && blocked.has(r.ns)) {
+            blocked.set(me, `前置 ${r.ns} 不可用（${blocked.get(r.ns)}）`);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
+
+    return { order: out, blocked, problems };
   }
 
   /* ------------------------------ 插件生命周期 ------------------------------ */
@@ -601,10 +654,13 @@ function createCpl(opts = {}) {
     } else logLine('info', meta.ns, [`已加载 v${meta.uniqueVersion}（${rt.methods.length} 方法 / ${rt.scripts.length} 脚本）`]);
   }
 
-  function unloadPlugin(rt) {
+  function unloadPlugin(rt, opt = {}) {
     const { meta } = rt;
     registry.unregisterByPlugin(meta.ns);
     for (let i = uiExt.length - 1; i >= 0; i--) if (uiExt[i].plugin === meta.ns) uiExt.splice(i, 1);
+    // keepEnabled：级联停止（前置被禁用）时用，用户并没想关掉这个插件，
+    // 前置恢复后「全部重载」应该能把它自动拉回来
+    if (opt.keepEnabled) return;
     rt.status = rt.enabled ? 'disabled' : 'installed';
     rt.enabled = false;
   }
@@ -619,21 +675,37 @@ function createCpl(opts = {}) {
     for (const [k, u] of [...registry.ui]) if (!builtins.has(u.plugin)) registry.ui.delete(k);
     registry._dirty = true;
 
-    const list = [...plugins.values()].filter((p) => p.meta.enabledByDefault !== false || p.enabled);
-    const { order, problems } = resolveOrder(list);
+    /* list 必须是「全部已装插件」。
+     * 以前过滤成 enabledByDefault !== false || enabled 有两个后果：
+     *   1) 界面上禁用的插件（enabledByDefault 默认就是 true）重启后又被加载 —— 条件恒真，
+     *      等于「禁用」在重启后失效；
+     *   2) 前置被禁用时 byNs 里根本找不到它，只能报「缺少前置插件」，提示误导。
+     * 现在全部参与拓扑，加载与否只看 rt.enabled 和依赖是否可用。 */
+    const all = [...plugins.values()];
+    const { order, blocked, problems } = resolveOrder(all);
     for (const p of problems) logLine('warn', 'resolve', [p]);
 
+    let loaded = 0;
     for (const rt of order) {
-      if (rt.meta.enabledByDefault === false && !rt.enabled) { rt.status = 'disabled'; continue; }
+      if (!rt.enabled) { rt.status = 'disabled'; rt.error = null; continue; }
+      const why = blocked.get(rt.meta.ns);
+      if (why) {
+        // 前置不可用就不加载：以前只 warn 一句照样 load，插件跑起来会在调前置 API 时崩
+        rt.status = 'error';
+        rt.error = '未加载：' + why;
+        logLine('error', rt.meta.ns, [rt.error]);
+        continue;
+      }
       try {
         await loadPlugin(rt);
+        loaded++;
       } catch (e) {
         rt.status = 'error';
         rt.error = e.message;
         logLine('error', rt.meta.ns, [e.message]);
       }
     }
-    return { loaded: order.length, problems };
+    return { loaded, blocked: blocked.size, problems };
   }
 
   /* -------------------------------- 安装 -------------------------------- */
@@ -695,8 +767,15 @@ function createCpl(opts = {}) {
     plugins.set(ns, rt);
 
     if (state.enabled) {
-      try { await loadPlugin(rt); }
-      catch (e) { rt.status = 'error'; rt.error = e.message; logLine('error', ns, [e.message]); }
+      const why = unmetRequires(ns);
+      if (why) {
+        rt.status = 'error';
+        rt.error = '未加载：' + why;
+        logLine('error', ns, [rt.error]);
+      } else {
+        try { await loadPlugin(rt); }
+        catch (e) { rt.status = 'error'; rt.error = e.message; logLine('error', ns, [e.message]); }
+      }
     } else rt.status = 'disabled';
 
     await emit(prev ? 'cpl.upgrade' : 'cpl.install', { plugin: rt.meta, prevVersion: state.prevVersion });
@@ -741,10 +820,48 @@ function createCpl(opts = {}) {
     return true;
   }
 
+  /** 某个插件的 requires 是否都满足：存在 / 版本 / 处于启用态。返回 null 表示全部满足 */
+  function unmetRequires(ns) {
+    const rt = plugins.get(ns);
+    if (!rt) return `插件不存在：${ns}`;
+    for (const ref of rt.meta.requires || []) {
+      const r = tryParseRef(ref);
+      if (!r) return `前置声明无法解析：${ref}`;
+      const dep = plugins.get(r.ns);
+      if (!dep) return `缺少前置插件 ${r.ns}`;
+      if (!matchVersion(r, dep.meta.uniqueVersion)) return `前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${dep.meta.uniqueVersion}）`;
+      if (!dep.enabled) return `前置 ${r.ns} 已被禁用，请先启用它`;
+    }
+    return null;
+  }
+
+  /** 直接或间接依赖 ns 的插件（沿 requires 传递），用于禁用时的级联停止 */
+  function dependentsOf(ns) {
+    const out = [];
+    const seen = new Set();
+    const visit = (target) => {
+      for (const p of plugins.values()) {
+        if (p.meta.ns === target || seen.has(p.meta.ns)) continue;
+        const hit = (p.meta.requires || []).some((ref) => {
+          const r = tryParseRef(ref);
+          return r && r.ns === target;
+        });
+        if (hit) { seen.add(p.meta.ns); out.push(p); visit(p.meta.ns); }
+      }
+    };
+    visit(ns);
+    return out;
+  }
+
   async function setEnabled(ns, on) {
     assertNotCore(ns, on ? '启用' : '禁用');
     const rt = plugins.get(ns);
     if (!rt) throw new Error(`插件不存在：${ns}`);
+    // 启用前先看前置：否则会往 _cpl-state.json 写一个「已启用」但每次加载都失败的插件
+    if (on) {
+      const why = unmetRequires(ns);
+      if (why) throw new Error(`无法启用：${why}`);
+    }
     await emit(on ? 'cpl.before_enable' : 'cpl.before_disable', { plugin: rt.meta });
     const st = readInstalled(ns) || {};
     st.enabled = Boolean(on);
@@ -756,6 +873,15 @@ function createCpl(opts = {}) {
       await emit('cpl.after_enable', { plugin: rt.meta });
     } else {
       unloadPlugin(rt);
+      /* 级联：依赖它的插件不能继续跑（否则调前置的 API 会报未知方法）。
+       * 不改它们的启用状态，只停掉并写清原因 —— 前置重新启用后「全部重载」即可恢复。 */
+      for (const dep of dependentsOf(ns)) {
+        if (!dep.enabled) continue;
+        unloadPlugin(dep, { keepEnabled: true });
+        dep.status = 'error';
+        dep.error = `前置 ${ns} 已被禁用，本插件已停止`;
+        logLine('warn', dep.meta.ns, [dep.error]);
+      }
       await emit('cpl.after_disable', { plugin: rt.meta });
     }
     return publicPlugin(rt);
