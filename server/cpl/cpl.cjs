@@ -33,17 +33,15 @@ const CPL_VERSION = globalThis.__DS_CB_VERSION__
 
 /**
  * 唯一版本号（uniqueVersion）：unsigned long long，随应用版本单调递增。
- * 规则 `MAJOR*1e9 + MINOR*1e6 + PATCH*1e3`，与语义版本一一对应：
- *   1.16.3 → 1016003000、1.16.4 → 1016004000、1.20.0 → 1020000000、2.0.0 → 2000000000
- * 每段最多 999；写进 package.json 的 `uniqueVersion` 由 scripts/gen-unique-version.mjs 生成，
+ * 规则：MAJOR 1 位 + MINOR 3 位 + PATCH 2 位，逐段补零后拼接（主版本不补零）：
+ *   1.16.3 → 1 016 03 → 101603、1.16.4 → 101604、1.17.0 → 101700、2.0.0 → 200000
+ * 每段上限 MAJOR 0..9、MINOR 0..999、PATCH 0..99；
+ * 依赖条件里写 `@>=1.16.3`（3 段式）或 `@>=101603`（数字）等价，比较一律走 BigInt。
+ * 写进 package.json 的 `uniqueVersion` 由 scripts/gen-unique-version.mjs 生成，
  * 发版时 release.py 自动调用，运行时也用同一函数兜底，避免忘记改。
  */
 function uniqueVersionOf(version) {
-  const m = String(version || '').match(/(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return '1';
-  const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (![maj, min, pat].every((n) => Number.isSafeInteger(n) && n >= 0 && n <= 999)) return '1';
-  return String(maj * 1000000000 + min * 1000000 + pat * 1000);
+  return require('./ids.cjs').uniqueVersionOf(version);
 }
 const DEFAULT_HOOK_TIMEOUT = 5000;
 const DEFAULT_SCRIPT_TIMEOUT = 10000;
