@@ -419,7 +419,7 @@ function createCpl(opts = {}) {
   /* ---------------------------- 插件加载：py ---------------------------- */
 
   const pyWorkers = new Map();   // ns -> PyWorker（长驻子进程）
-  /** 脚本里出现 `import cdcp` / `from cdcp import …` 就走 cdcp 双向协议，否则按一次性脚本处理 */
+  /** 脚本里有 cdcp 模块的导入语句就走 cdcp 双向协议，否则按一次性脚本处理 */
   const CDCP_IMPORT_RE = /(^|\n)[ \t]*(?:import[ \t]+cdcp\b|from[ \t]+cdcp(?:\.|[ \t]+import))/;
 
   function configuredPython() {

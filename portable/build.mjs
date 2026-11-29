@@ -76,6 +76,9 @@ const CPL_MODS = {
   package: 'server/cpl/package.cjs',
   api: 'server/cpl/api.cjs',
   cpl: 'server/cpl/cpl.cjs',
+  /* python 运行时：内含 cdcp 包的 Python 源码字符串（里面全是 import 语句），
+   * 内联时不做 ESM 检查，见 CPL_ESM_EXEMPT。 */
+  pyruntime: 'server/cpl/pyruntime.cjs',
   'tools.plugin': 'server/cpl/builtin/tools.plugin.cjs',
   /* 内置工具集：tools.plugin.cjs 里 require('./tools/index.cjs')，
    * loader 按 basename 取 id，所以键名必须是 index。 */
@@ -100,9 +103,13 @@ const CPL_MODS = {
   /* tools/index.cjs 里延迟 require('../../../tokenizer-core.cjs')，同样按 basename 命中 */
   'tokenizer-core': 'server/tokenizer-core.cjs',
 };
+/* 这些文件里 `import …` 只是字符串内容（内嵌的 Python 代码），不是 ESM 语句，内联时豁免检查 */
+const CPL_ESM_EXEMPT = new Set(['server/cpl/pyruntime.cjs']);
 const cplDefs = Object.entries(CPL_MODS).map(([id, rel]) => {
   const code = fs.readFileSync(path.join(root, rel), 'utf8');
-  if (code.includes('import ')) throw new Error(`CPL 模块 ${rel} 含 ESM 语句，无法内联`);
+  if (!CPL_ESM_EXEMPT.has(rel) && code.includes('import ')) {
+    throw new Error(`CPL 模块 ${rel} 含 ESM 语句，无法内联`);
+  }
   return `  __d[${JSON.stringify(id)}] = function (module, exports, require) {\n${code}\n  };`;
 }).join('\n');
 const cplSrc = `(function () {
