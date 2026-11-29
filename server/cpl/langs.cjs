@@ -309,6 +309,7 @@ M.ns = ns
 for _, name in ipairs({
   'kv', 'config', 'net', 'fs', 'util', 'ai', 'ctx', 'store', 'messages', 'convs',
   'groups', 'cache', 'platform', 'tools', 'hooks', 'events', 'cpl', 'plugin', 'os',
+  'chat', 'runs', 'tokens', 'prompts', 'models', 'plugins', 'settings', 'attachments', 'backup', 'schedule',
 }) do
   M[name] = ns(name)
 end
@@ -557,7 +558,7 @@ module Cdcp
     end
   end
 
-  NAMESPACES = %w[kv config net fs util ai ctx store messages convs groups cache platform tools hooks events cpl plugin os].freeze
+  NAMESPACES = %w[kv config net fs util ai ctx store messages convs groups cache platform tools hooks events cpl plugin os chat runs tokens prompts models plugins settings attachments backup schedule].freeze
 
   def self.ns(name)
     @ns_cache ||= {}
@@ -688,7 +689,7 @@ const LANGS = {
   },
 };
 
-const RUNTIME_REV = '2';
+const RUNTIME_REV = '3';
 
 /** 运行时落到 <dataDir>/cpl/langs/<lang>/，内容指纹没变就不动盘 */
 function ensureLangRuntime(dataDir, lang) {

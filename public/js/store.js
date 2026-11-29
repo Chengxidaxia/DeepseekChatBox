@@ -337,6 +337,47 @@ export function getConversation(id) {
   return convs.find((c) => c.id === id) || null;
 }
 
+/**
+ * 确保这条会话在服务端存在。
+ * 只在服务端还没有它时创建——已有就绝不能用前端这份覆盖：
+ * 本地没有服务端写入的 tool 消息，覆盖会把分支链改坏（下一轮就挂不上父节点）。
+ */
+export async function pushConversation(conv) {
+  if (!conv || !conv.id) return false;
+  const id = encodeURIComponent(conv.id);
+  try {
+    const head = await fetch(`/api/conversations/${id}`);
+    if (head.ok) return true;
+    // 只建空壳：messages 一律由服务端维护，本地的乐观插入不能写回去
+    const r = await fetch('/api/conversations', {
+      method: 'PUT',
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        id: conv.id, title: conv.title || '', createdAt: conv.createdAt || Date.now(),
+        updatedAt: Date.now(), messages: [], rootMessageId: null, pinned: false,
+        groupId: conv.groupId || null, settings: conv.settings || undefined,
+      }),
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+/**
+ * 服务端是会话的真相源：一个 run 结束后把它整条拉回来替换本地对象。
+ * 保持数组位置不变（侧栏顺序、选中态都依赖下标），只换内容。
+ */
+export async function refreshConversation(id) {
+  if (!id) return null;
+  const r = await fetch(`/api/conversations/${encodeURIComponent(id)}`);
+  if (!r.ok) return null;
+  const fresh = await r.json();
+  const c = getConversation(id);
+  if (!c || !fresh || !fresh.id) return null;
+  for (const k of Object.keys(c)) if (!(k in fresh)) delete c[k];
+  Object.assign(c, fresh);
+  return c;
+}
+
 export function createConversation(partial = {}) {
   const now = Date.now();
   const conv = {

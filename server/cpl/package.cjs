@@ -21,6 +21,7 @@ const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 
 const PERMISSIONS = new Set([
   'net', 'fs', 'ui', 'tools', 'kv', 'config', 'ai', 'store', 'log', 'events', 'hooks',
+  'chat', 'plugins',
 ]);
 
 function fail(msg) {

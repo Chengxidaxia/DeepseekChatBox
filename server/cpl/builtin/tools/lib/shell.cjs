@@ -1,5 +1,7 @@
-/* 内置工具库：命令执行（cmd_run 用，受设置开关与超时约束）
+/* 内置工具库：命令执行（cmd_run 用，受设置开关与超时约束） */
 'use strict';
+
+const { spawn } = require('node:child_process');
 
 function decodeCmdOutput(buf) {
   if (!buf.length) return '';

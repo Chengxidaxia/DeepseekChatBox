@@ -6,16 +6,16 @@ import {
   searchConversations, initStore, hasApiKey, uploadAttachment, attachmentUrl, flushNow,
   allGroups, getGroup, createGroup, updateGroup, deleteGroup, moveConversationToGroup,
   effectiveSettings, capabilitySettings, hasCustomScope, isPeakNow, isPeakAt,
-  exportAllData,
+  exportAllData, refreshConversation, pushConversation,
 } from './store.js';
 import { setLang, applyStatic, t, getLang } from './i18n.js';
 import { welcomeSamples } from './prompts.js';
 import { renderMarkdown, hydrateMermaid, toPlainText, resetMermaidTheme } from './markdown.js';
 import {
   cachedModels, modelInfo, supportsVision, listModels, getBalance, uploadFile,
-  synthesize, transcribe, buildPayload, streamChat, buildReminder, measureRequest,
-  getToolDefinitions, callTool,
+  synthesize, transcribe, buildReminder, callTool,
 } from './api.js';
+import { startChat, abortChat, measureChat } from './chat-client.js';
 import { openSettings, isSettingsRoute, mountSettingsStandalone } from './settings.js';
 import { isCplRoute, mountCplStandalone } from './cpl-page.js';
 import { openScopeSettings } from './scope.js';
@@ -535,18 +535,6 @@ function currentConversation() {
   return state.currentId ? getConversation(state.currentId) : null;
 }
 
-// 每个会话上一轮下发过的工具名（有序）。tools 保持不变 → 请求前缀能连续命中缓存。
-const stickyToolsByConv = new Map();
-
-// 工具定义缓存：上下文用量面板要按真实请求统计「工具定义」那段的 token，
-// 面板是同步渲染的，所以启动时就先拉一份（失败不影响发送，发送时会再拉）。
-let toolDefsCache = [];
-function prefetchToolDefs() {
-  getToolDefinitions()
-    .then((d) => { toolDefsCache = d || []; updateCtxChip(true); })
-    .catch(() => {});
-}
-
 const APP_TITLE = 'Deepseek ChatBox';
 /** 顶栏左端显示当前会话标题（官方 chat 的做法）；欢迎页没有标题就留空 */
 function syncTopbarTitle(conv) {
@@ -801,13 +789,7 @@ const thinkOpen = new Map();   // msgId -> bool（用户显式选择）
 /* 输入框草稿：按会话 id 存在内存里，切会话保留、切回恢复，刷新即丢 */
 const draftText = new Map();   // convId -> string
 
-/* 一次提问最多允许「模型请求工具 → 本地执行 → 再请求」的轮数。
-   用尽后不再静默中断，而是告诉模型收尾（禁用工具，只让它基于已有结果作答）。 */
-const MAX_TOOL_ROUNDS = 1024;
-const TOOL_LIMIT_NOTE = (n) => `【系统提示】本次提问中，「请求工具 → 看结果 → 再请求」的往返轮次已经用满（上限 ${n} 轮，`
-  + '每轮可以同时调用多个工具），工具通道现已关闭，不能再发起任何工具调用。'
-  + '请立即基于上面已经拿到的工具结果直接回答用户；'
-  + '如果信息确实不足，就说明已经尝试过什么、还缺什么，不要编造。';
+/* 工具轮次上限、收尾提示文案都在服务端（chat-run.cjs），前端只负责显示。
 
 /** 把一条消息里的本地工具调用整理成可渲染的描述（参数 + 结果 + 耗时） */
 function collectToolCalls(m) {
@@ -1244,8 +1226,27 @@ const CTX_SEGS = [
   ['toolsDynamic', '后加载工具', 'seg-tools-dynamic'],
 ];
 
+/* 服务端按「真正会发出去的请求」量 token；这里只做缓存与节流。
+ * 面板是同步渲染的，所以先给粗估、测量回来后重绘一次。 */
+const measureCache = new Map();   // convId -> { seg, at }
+const measureBusy = new Set();
+
+function pingMeasure(conv) {
+  if (!conv || measureBusy.has(conv.id)) return;
+  const old = measureCache.get(conv.id);
+  if (old && Date.now() - old.at < 5000) return;
+  measureBusy.add(conv.id);
+  measureChat(conv.id, {})
+    .then((r) => {
+      if (r && r.seg) measureCache.set(conv.id, { seg: r.seg, at: Date.now() });
+      setTimeout(() => updateCtxChip(true), 0);
+    })
+    .catch(() => {})
+    .finally(() => measureBusy.delete(conv.id));
+}
+
 /** 汇总当前会话的上下文占用与 token 统计。
- *  分段来自 measureRequest（与发送共用 buildPayload，按真实请求体顺序统计）；
+ *  分段来自服务端 /api/chat/measure（与发送共用同一份 buildPayload）；
  *  有最后一条 usage 时用它做精确锚点（prompt+completion），分段按比例缩放。 */
 function convUsage() {
   const conv = currentConversation();
@@ -1276,17 +1277,12 @@ function convUsage() {
     }
   }
   let seg;
-  try {
-    seg = measureRequest(chain, {
-      settings: e,
-      extraTools: toolDefsCache,
-      toolQuery: [lastUserMsg?.content || '', ...(lastUserMsg?.attachments || []).map((a) => a.text || '')].join(' '),
-      usedTools,
-      stickyTools: conv ? (stickyToolsByConv.get(conv.id) || []) : [],
-      foundTools,
-    }).seg;
-  } catch {
-    // 测量失败（工具定义还没拉到等）就退回最粗的估算，面板不能因此打不开
+  const cached = conv ? measureCache.get(conv.id) : null;
+  if (cached) {
+    seg = cached.seg;
+  } else {
+    // 服务端测量还没回来：先给粗估，面板不能因此打不开
+    pingMeasure(conv);
     seg = { sys: estimateTokens(e.systemPrompt || '') + 160, toolsStable: 0, toolsDynamic: 0, hist: 0, tool: 0, input: 0 };
     msgs.forEach((m, i) => {
       const tk = msgTokens(m);
@@ -1295,6 +1291,7 @@ function convUsage() {
       else seg.hist += tk;
     });
   }
+  void lastUserMsg; void usedTools; void foundTools;
 
   let after = 0;
   if (anchorIdx >= 0) for (let i = anchorIdx + 1; i < msgs.length; i++) after += msgTokens(msgs[i]);
@@ -1680,6 +1677,257 @@ function updateComposerState() {
   els.keyHint.textContent = hasApiKey() ? '' : (settings.mock ? '演示' : t('noKeyBalance'));
 }
 
+/* ------------------------- 发送 / 服务端运行 ------------------------- */
+
+let paintAt = 0;
+/** 流式渲染节流：只刷当前这条气泡的正文与思考块 */
+function paintLive(m) {
+  if (!m) return;
+  const now = performance.now();
+  if (now - paintAt < 70) return;
+  paintAt = now;
+  const el = $(`.msg[data-id="${m.id}"]`);
+  const host = el?.querySelector('.merged-answer') || null;
+  const content = (host || el)?.querySelector('.md');
+  if (!content) { renderChat(); return; }
+  content.innerHTML = renderMarkdown(m.content, { annotations: m.annotations });
+  content.classList.toggle('cursor', m.streaming);
+  // 必须按 msgId 定位：合并气泡里可能同时存在前面工具轮的思考块
+  const thinkBody = el?.querySelector(`.think[data-think-for="${m.id}"] .think-body`);
+  if (thinkBody) thinkBody.textContent = m.reasoning;
+  scrollToBottom();
+}
+
+function msgById(conv, id) {
+  return (conv?.messages || []).find((m) => m.id === id) || null;
+}
+
+/** 按事件把服务端状态映射到本地消息与 DOM */
+function applyChatEvent(event, data, ctx) {
+  const conv = ctx.conv || currentConversation();
+  if (!conv) return;
+  switch (event) {
+    case 'run.start': {
+      state.runId = data.runId || null;
+      // 前端已经乐观插入过这条 user 消息，按 id 去重，避免出现两条
+      if (data.userMessage && !msgById(conv, data.userMessage.id)) {
+        const pid = data.userMessage.parentId ?? data.parentId ?? null;
+        const parentId = pid && msgById(conv, pid) ? pid : (chainTail(conv)?.id ?? null);
+        appendBranch(conv, parentId, [data.userMessage]);
+        conv.updatedAt = Date.now();
+      }
+      renderChat();
+      scrollToBottom(true);
+      break;
+    }
+    case 'round.start': {
+      const id = data.assistantId;
+      let m = msgById(conv, id);
+      if (!m) {
+        m = {
+          id, role: 'assistant', content: '', reasoning: '', annotations: [],
+          serverToolCalls: [], createdAt: Date.now(), streaming: true, model: eff().model,
+        };
+        appendBranch(conv, chainTail(conv)?.id ?? null, [m]);
+      }
+      m.streaming = true;
+      ctx.assistant = m;
+      renderChat();
+      scrollToBottom(true);
+      break;
+    }
+    case 'reasoning': {
+      const m = msgById(conv, data.assistantId) || ctx.assistant;
+      if (!m) break;
+      m.reasoning = (m.reasoning || '') + (data.text || '');
+      const el = $(`.msg[data-id="${m.id}"]`);
+      const sel = `.think[data-think-for="${m.id}"]`;
+      if (el && !el.querySelector(sel)) {
+        const host = el.querySelector('.merged-answer') || el.querySelector('.body');
+        const md = host?.querySelector('.md');
+        if (host) host.insertBefore(thinkingView(m), md || host.firstChild);
+      }
+      el?.querySelector(sel)?.classList.add('streaming');
+      paintLive(m);
+      break;
+    }
+    case 'content': {
+      const m = msgById(conv, data.assistantId) || ctx.assistant;
+      if (!m) break;
+      m.content = (m.content || '') + (data.text || '');
+      paintLive(m);
+      break;
+    }
+    case 'tool.call': {
+      const m = msgById(conv, data.assistantId) || ctx.assistant;
+      if (!m) break;
+      m.toolResults = m.toolResults || [];
+      m.pendingCalls = m.pendingCalls || {};
+      m.pendingCalls[data.callId] = { name: data.name, args: data.args };
+      renderChat();
+      break;
+    }
+    case 'tool.result': {
+      const m = ctx.assistant || [...(conv.messages || [])].reverse().find((x) => x.role === 'assistant');
+      if (!m) break;
+      m.toolResults = (m.toolResults || []).filter((r) => r.id !== data.callId);
+      m.toolResults.push({ id: data.callId, name: data.name, args: data.args || '', content: data.text || '', ok: data.ok !== false, ms: data.ms || 0 });
+      if (m.pendingCalls) delete m.pendingCalls[data.callId];
+      renderChat();
+      break;
+    }
+    case 'tool.delegate': {
+      const m = ctx.assistant;
+      if (!m) break;
+      m.pendingCalls = m.pendingCalls || {};
+      m.pendingCalls[data.callId] = { name: data.name, args: data.args, delegate: true };
+      renderChat();
+      break;
+    }
+    case 'server_tool_calls': {
+      const m = ctx.assistant;
+      if (!m) break;
+      m.serverToolCalls = data.calls || [];
+      renderChat();
+      break;
+    }
+    case 'tool_event': {
+      const e2 = data.event || {};
+      const m = ctx.assistant;
+      if (!m) break;
+      if (e2.type === 'call_started' || e2.type === 'call_completed') {
+        const step = Number(e2.step || 0);
+        let target = (m.serverToolCalls || []).find((x) => x.index === step);
+        if (!target) {
+          target = { index: step, reasoning_content: '', calls: [] };
+          m.serverToolCalls = m.serverToolCalls || [];
+          m.serverToolCalls.push(target);
+        }
+        const call = { ...e2.call, index: target.calls.length };
+        if (e2.type === 'call_completed') {
+          const exist = target.calls.findIndex((c) => c.id === call.id);
+          if (exist >= 0) target.calls[exist] = call; else target.calls.push(call);
+        } else {
+          target.calls.push(call);
+        }
+        renderChat();
+      }
+      break;
+    }
+    case 'annotations': {
+      const m = ctx.assistant;
+      if (!m) break;
+      m.annotations = data.annotations || [];
+      paintLive(m);
+      break;
+    }
+    case 'usage': {
+      const m = ctx.assistant;
+      if (!m) break;
+      m.usage = data.usage;
+      stampCost(m, true);
+      updateCtxChip(true);
+      break;
+    }
+    case 'title':
+      if (data.title) { conv.title = data.title; conv.titleFinal = true; renderSidebar(); }
+      break;
+    case 'refusal': {
+      const m = ctx.assistant;
+      if (m) m.refusal = data.message || t('refusal');
+      break;
+    }
+    case 'round.end': {
+      const m = msgById(conv, data.message?.id) || ctx.assistant;
+      if (!m || !data.message) break;
+      const { message } = data;
+      m.content = message.content || '';
+      m.reasoning = message.reasoning || '';
+      m.annotations = message.annotations || [];
+      m.serverToolCalls = message.serverToolCalls || [];
+      m.toolCalls = message.toolCalls || [];
+      m.finishReason = message.finishReason || null;
+      m.usage = message.usage || null;
+      m.streaming = false;
+      m.pendingCalls = {};
+      if (m.usage) stampCost(m, true);
+      ctx.assistant = m;
+      renderChat();
+      scrollToBottom();
+      break;
+    }
+    case 'run.error': {
+      const m = ctx.assistant;
+      const msg = data.message || '生成失败';
+      if (m) m.error = msg; else toast(msg);
+      renderChat();
+      break;
+    }
+    case 'run.abort': {
+      const m = ctx.assistant;
+      if (m) {
+        m.aborted = true;
+        m.streaming = false;
+        if (!m.content && !m.reasoning) m.error = t('aborted');
+      }
+      renderChat();
+      break;
+    }
+    case 'run.end': {
+      if (data.reason === 'limit') toast(t('toolLimitHit', { n: data.rounds ?? '' }));
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/** 发起一次服务端运行，并负责 UI 忙闲状态（成功失败都会收尾） */
+async function startRun({ conv, mode, input, targetId = null }) {
+  const ctx = { conv, assistant: null };
+  // 新建的会话必须先在服务端存在，否则 /api/chat/stream 会 404
+  if (!(await pushConversation(conv))) {
+    toast('会话保存失败，请重试');
+    return;
+  }
+  state.busy = true;
+  state.streaming = true;
+  state.stopped = false;
+  updateComposerState();
+
+  const handle = startChat({
+    convId: conv.id,
+    mode,
+    input,
+    targetId,
+    onEvent: (ev, data) => applyChatEvent(ev, data, ctx),
+    onError: (err) => {
+      if (ctx.assistant) ctx.assistant.error = err.message;
+      else toast(err.message);
+      renderChat();
+    },
+  });
+  state.handle = handle;
+
+  try {
+    await handle.done;
+  } finally {
+    state.busy = false;
+    state.streaming = false;
+    state.stopped = false;
+    state.runId = null;
+    state.handle = null;
+    if (ctx.assistant) ctx.assistant.streaming = false;
+    // 服务端是真相源：先拉回这条会话，再让本地整份 PUT，避免用旧 messages 覆盖
+    try { await refreshConversation(conv.id); } catch { /* 拉不到就保持本地 */ }
+    saveConversations();
+    updateComposerState();
+    renderChat();
+    renderSidebar();
+    autoBalance();
+  }
+}
+
 async function sendMessage({ continueMode = false, prefix = '' } = {}) {
   // 停止请求还没走完（工具执行无法中断）时再点一次，不能顺手当成「发送新消息」
   if (state.busy || state.stopped) {
@@ -1699,387 +1947,35 @@ async function sendMessage({ continueMode = false, prefix = '' } = {}) {
     toast(`${broken[0].name}：${broken[0].error}`);
     return;
   }
-  const pending = state.attachments.filter((a) => a.ready === false);
-  if (pending.length) {
+  const pendingAtt = state.attachments.filter((a) => a.ready === false);
+  if (pendingAtt.length) {
     toast(t('uploading'));
     return;
   }
-
+  // 欢迎页还没建会话：先建一个再发
   const conv = ensureConversation();
   normalizeConv(conv);
-  const chain = visibleMessages(conv);
-  const history = chain.slice();
 
-  if (!continueMode) {
-    const userMsg = {
-      id: uid('u'),
-      role: 'user',
-      content: text,
-      attachments: state.attachments.map((a) => ({ ...a })),
-      createdAt: Date.now(),
-    };
-    appendBranch(conv, chain.at(-1)?.id ?? null, [userMsg]);
-    state.attachments = [];
-    renderTray();
-    els.prompt.value = '';
-    if (conv?.id) draftText.delete(conv.id);   // 已发送，草稿作废
-    autoGrow();
-  }
-
-  const assistant = {
-    id: uid('a'),
-    role: 'assistant',
-    content: '',
-    reasoning: '',
-    annotations: [],
-    serverToolCalls: [],
-    model: settings.model,
-    createdAt: Date.now(),
-    streaming: true,
-  };
-  appendBranch(conv, chainTail(conv)?.id ?? null, [assistant]);
-  conv.updatedAt = Date.now();
   if (!conv.title) conv.title = toPlainText(text).slice(0, 28) || '新对话';
-
   state.currentId = conv.id;
-  syncRoute();              // 首次发言建会话后，地址栏补上 /a/chat/s/<uuid>（replace，不占历史）
+  syncRoute();
+
+  const attachments = state.attachments.map((a) => ({ ...a }));
+  state.attachments = [];
+  renderTray();
+  els.prompt.value = '';
+  draftText.delete(conv.id);
+  autoGrow();
+
+  // 乐观插入：先把用户这句话挂上链并渲染，不等服务端第一帧
+  const userMsg = { id: uid('u'), role: 'user', content: text, attachments, createdAt: Date.now() };
+  appendBranch(conv, chainTail(conv)?.id ?? null, [userMsg]);
+  conv.updatedAt = Date.now();
   renderSidebar();
   renderChat();
   scrollToBottom(true);
-  await runStream({ conv, assistant, history: visibleMessages(conv).slice(0, -1), continueMode, prefix });
-}
 
-async function runStream({ conv, assistant, history, continueMode, prefix }) {
-  const es = effectiveSettings(conv);
-  const firstTurn = conv.messages.filter((m) => m.role === 'user').length === 1 && !conv.titleFinal && settings.autoTitle;
-
-  let extraTools = [];
-  // 本地联网模式：搜索/读链接本身也要靠本地 function 实现，所以这几个开关任一开启都得拿定义
-  if (es.localTools || es.search || es.readUrl) {
-    try { extraTools = await getToolDefinitions(); toolDefsCache = extraTools; }
-    catch (e) { toast('本地工具加载失败：' + e.message); }
-  }
-
-  state.stopped = false;
-  state.busy = true;
-  state.busy = true;
-  state.streaming = true;
-  state.controller = new AbortController();
-  updateComposerState();
-  window.__toolLimitHit = false;
-
-  let cur = assistant;
-  let curHistory = history;
-  let first = true;
-  let rounds = 0;
-  let limitHit = false; // 工具轮次用尽时置位，收尾要让模型基于已有结果作答
-
-  try {
-    while (rounds++ < MAX_TOOL_ROUNDS) {
-      if (state.stopped) break;
-      // 工具按需加载：用最近的用户问题检索工具；把历史里已调用过的工具带上，避免多轮断链
-      const lastUser = [...curHistory].reverse().find((m) => m.role === 'user');
-      const toolQuery = [lastUser?.content || '', ...(lastUser?.attachments || []).map((a) => a.text || '')].join(' ');
-      const usedTools = [];
-      const foundTools = [];
-      for (const m of curHistory) {
-        for (const tc of m.toolCalls || []) if (tc?.function?.name) usedTools.push(tc.function.name);
-        // find_tool 的结果里带 data.names，下一轮把这些工具追加进 tools
-        for (const rec of m.toolResults || []) {
-          if (rec?.name === 'find_tool') {
-            const data = typeof rec.data === 'string' ? (() => { try { return JSON.parse(rec.data); } catch { return null; } })() : rec.data;
-            if (Array.isArray(data?.names)) foundTools.push(...data.names);
-            // 兼容：从文本里提取「名字：xxx, yyy」
-            const m2 = /名字：([^\n]+)/.exec(rec.content || '');
-            if (m2) for (const n of m2[1].split(',').map((x) => x.trim())) if (/^[a-z_]+$/.test(n)) foundTools.push(n);
-          }
-        }
-      }
-      const stickyTools = stickyToolsByConv.get(conv.id) || [];
-      const built = buildPayload(curHistory, {
-        settings: es,
-        stream: settings.stream,
-        wantTitle: first && firstTurn,
-        continuePrefix: first && continueMode ? prefix : '',
-        extraTools,
-        toolQuery,
-        usedTools,
-        stickyTools,
-        foundTools,
-      });
-      const payload = built.payload;
-      // 记下本轮实际下发的顺序，下一轮原样打头，缓存前缀才连得上
-      if (built.toolNames?.length) stickyToolsByConv.set(conv.id, built.toolNames);
-      else stickyToolsByConv.delete(conv.id);
-      if (first && continueMode) payload.__beta = true;
-      window.__lastPayload = payload;
-      window.__lastToolHits = { query: toolQuery.slice(0, 120), used: usedTools };
-
-      const toolCalls = await streamRound({ assistant: cur, payload });
-      if (!toolCalls.length) break;
-      // 这是最后一轮了，但模型还想调工具：执行完就告诉它收尾
-      if (rounds >= MAX_TOOL_ROUNDS) limitHit = true;
-
-      // ---- 执行模型请求的工具（服务端） ----
-      cur.toolResults = cur.toolResults || [];
-      // 先画一次「执行中…」卡片：联网搜索要跑 0.5~2s，用户能马上看到在搜什么
-      renderChat();
-      for (const tc of toolCalls) {
-        if (state.stopped) break;   // 用户已点停止：剩下的工具不再执行
-        const name = tc.function?.name || 'unknown';
-        const args = tc.function?.arguments || '{}';
-        const t0 = Date.now();
-        let out;
-        try {
-          // 子智能体要与主智能体共用同一套系统提示：把本轮 system 消息透传给服务端
-          let callArgs = args;
-          if (name === 'sub_agent') {
-            try {
-              const parsed = typeof args === 'string' ? JSON.parse(args) : { ...(args || {}) };
-              const sys = window.__lastPayload?.messages?.[0]?.role === 'system'
-                ? window.__lastPayload.messages[0].content : '';
-              if (sys && !parsed.system) { parsed.system = sys; callArgs = JSON.stringify(parsed); }
-            } catch {}
-          }
-          out = await callTool(name, callArgs, { signal: state.controller?.signal, convId: conv.id });
-        }
-        catch (e) {
-          if (state.stopped) break;   // 停止时工具请求被 abort，不算工具失败
-          out = { ok: false, text: '工具调用失败：' + e.message };
-        }
-        if (state.stopped) break;
-        const content = out.text || JSON.stringify(out);
-        const record = { id: tc.id, name, args, content, ok: out.ok !== false, ms: out.elapsedMs ?? (Date.now() - t0), data: out.data };
-        cur.toolResults.push(record);
-        appendBranch(conv, chainTail(conv)?.id ?? null, [{
-          id: uid('t'), role: 'tool', tool_call_id: tc.id, name,
-          content, toolOk: record.ok, toolMs: record.ms, createdAt: Date.now(),
-        }]);
-        renderChat();
-      }
-      saveConversations();
-      if (state.stopped) break;
-
-      // ---- 开新一轮回答 ----
-      first = false;
-      cur = {
-        id: uid('a'), role: 'assistant', content: '', reasoning: '', annotations: [],
-        serverToolCalls: [], toolCalls: [], model: es.model, createdAt: Date.now(), streaming: true,
-      };
-      appendBranch(conv, chainTail(conv)?.id ?? null, [cur]);
-      curHistory = visibleMessages(conv).slice(0, -1);
-      state.streaming = true;
-      state.controller = new AbortController();
-      updateComposerState();
-      renderChat();
-    }
-
-    // ---- 工具轮次用尽：不再静默中断，明确告诉模型「不能再调工具，直接回答」 ----
-    if (limitHit && !state.stopped) {
-      const { payload } = buildPayload(curHistory, {
-        settings: es,
-        stream: settings.stream,
-        extraTools,           // 仅用于让 buildPayload 知道有哪些工具，下面会把 tools 删掉
-        toolQuery: '',
-      });
-      // 关掉工具：模型即便想继续调也无从发起，这一轮只能出正文
-      delete payload.tools;
-      delete payload.tool_choice;
-      const note = TOOL_LIMIT_NOTE(MAX_TOOL_ROUNDS);
-      if (payload.messages?.[0]?.role === 'system') {
-        payload.messages[0] = {
-          ...payload.messages[0],
-          content: `${payload.messages[0].content}\n\n${note}`,
-        };
-      } else {
-        payload.messages.unshift({ role: 'system', content: note });
-      }
-      window.__lastPayload = payload;
-      window.__toolLimitHit = true;
-      toast(t('toolLimitHit', { n: MAX_TOOL_ROUNDS }));
-      await streamRound({ assistant: cur, payload });
-    }
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      cur.aborted = true;
-      if (!cur.content && !cur.reasoning) cur.error = t('aborted');
-    } else {
-      cur.error = err.message || String(err);
-    }
-  } finally {
-    // 停止时可能是在工具执行/工具轮之间退出的（没走到 AbortError），这里统一补标记
-    if (state.stopped && cur) {
-      cur.aborted = true;
-      if (!cur.content && !cur.reasoning && !cur.error) cur.error = t('aborted');
-      // 关键：模型已发 tool_calls 但工具只执行了一部分时，必须给每个 call 补一条 tool 消息。
-      // 否则下一次请求会被 DeepSeek 判为 400：assistant 的 tool_calls 缺少对应 tool 结果。
-      const calls = cur.toolCalls || [];
-      if (calls.length) {
-        const results = cur.toolResults || [];
-        const doneIds = new Set(results.map((r) => r.id));
-        const partial = calls.filter((tc) => !tc?.id || !doneIds.has(tc.id));
-        if (partial.length && !results.length) {
-          // 读流阶段就被打断、工具还没开始执行：整段丢弃，避免残缺 call 污染下一轮
-          delete cur.toolCalls;
-          delete cur.toolResults;
-        } else {
-          cur.toolCalls = calls.filter((tc) => Boolean(tc?.id));
-          for (const tc of partial) {
-            if (!tc?.id) continue;
-            const name = tc.function?.name || 'unknown';
-            appendBranch(conv, chainTail(conv)?.id ?? null, [{
-              id: uid('t'), role: 'tool', tool_call_id: tc.id, name,
-              content: t('aborted'), toolOk: false, createdAt: Date.now(),
-            }]);
-            (cur.toolResults ||= []).push({
-              id: tc.id, name, args: tc.function?.arguments || '{}',
-              content: t('aborted'), ok: false,
-            });
-          }
-        }
-      }
-    }
-    state.busy = false;
-    state.streaming = false;
-    state.controller = null;
-    state.stopped = false;
-    if (cur) cur.streaming = false;
-    if (es.jsonMode && cur?.content && !cur.error) {
-      try { JSON.parse(cur.content); } catch { cur.error = t('jsonBad'); }
-    }
-    saveConversations();
-    updateComposerState();
-    renderChat();
-    renderSidebar();
-    scrollToBottom();         // 用户上翻看历史时不要被拉回底部
-    autoBalance();            // 回答完余额可能变了，顺手刷一次（60 秒内不重复）
-  }
-}
-
-/** 跑一轮流式；返回本轮模型请求的工具调用（function calling） */
-async function streamRound({ assistant, payload }) {
-  assistant.streaming = true;
-  const el = $(`.msg[data-id="${assistant.id}"]`);
-  // 工具轮+收尾正文合并后，正文在 .merged-answer 里；思考必须插在它的 .md 前，
-  // 否则会命中前面工具轮自己的思考块
-  const answerHost = el?.querySelector('.merged-answer') || null;
-  const refs = {
-    el,
-    answerHost,
-    content: (answerHost || el)?.querySelector('.md'),
-    body: el?.querySelector('.body'),
-  };
-  let reasoningStart = 0;
-  let lastPaint = 0;
-  const toolAcc = new Map();
-
-  const paint = (force = false) => {
-    const now = performance.now();
-    if (!force && now - lastPaint < 70) return;
-    if (!refs.content) return;
-    lastPaint = now;
-    refs.content.innerHTML = renderMarkdown(assistant.content, { annotations: assistant.annotations });
-    refs.content.classList.toggle('cursor', assistant.streaming);
-    // 必须按 msgId 精确定位：merged 气泡里可能同时存在前面工具轮的思考块，
-    // 用全局 .think-body 会把最新思考写进历史那一段。
-    const thinkBody = refs.el?.querySelector(`.think[data-think-for="${assistant.id}"] .think-body`);
-    if (thinkBody) thinkBody.textContent = assistant.reasoning;
-    scrollToBottom();
-  };
-
-  try {
-    await streamChat(payload, {
-      signal: state.controller?.signal,
-      onEvent: (ev) => {
-        switch (ev.type) {
-          case 'reasoning':
-            if (!reasoningStart) reasoningStart = performance.now();
-            assistant.reasoning += ev.text;
-            const thinkSel = `.think[data-think-for="${assistant.id}"]`;
-            if (refs.el && !refs.el.querySelector(thinkSel)) {
-              const host = refs.answerHost || refs.el.querySelector('.body');
-              const md = host.querySelector('.md');
-              host.insertBefore(thinkingView(assistant), md || host.firstChild);
-              refs.content = host.querySelector('.md') || refs.content;
-            }
-            const thinkEl = refs.el?.querySelector(thinkSel);
-            if (thinkEl) thinkEl.classList.add('streaming');
-            paint();
-            break;
-          case 'content':
-            assistant.content += ev.text;
-            paint();
-            break;
-          case 'tool_call_delta': {
-            for (const d of ev.calls || []) {
-              const idx = d.index ?? 0;
-              const cur = toolAcc.get(idx) || { id: '', type: 'function', function: { name: '', arguments: '' } };
-              if (d.id) cur.id = d.id;
-              if (d.function?.name && !cur.function.name) cur.function.name = d.function.name;
-              if (d.function?.arguments) cur.function.arguments += d.function.arguments;
-              toolAcc.set(idx, cur);
-            }
-            break;
-          }
-          case 'tool_event': {
-            const e2 = ev.event || {};
-            if (e2.type === 'call_started' || e2.type === 'call_completed') {
-              const step = Number(e2.step || 0);
-              let target = assistant.serverToolCalls.find((x) => x.index === step);
-              if (!target) {
-                target = { index: step, reasoning_content: '', calls: [] };
-                assistant.serverToolCalls.push(target);
-              }
-              const call = { ...e2.call, index: target.calls.length };
-              if (e2.type === 'call_completed') {
-                const exist = target.calls.findIndex((c) => c.id === call.id);
-                if (exist >= 0) target.calls[exist] = call;
-                else target.calls.push(call);
-              } else {
-                target.calls.push(call);
-              }
-              renderToolCardsLive(refs, assistant);
-            }
-            break;
-          }
-          case 'server_tool_calls':
-            assistant.serverToolCalls = ev.calls || [];
-            renderToolCardsLive(refs, assistant);
-            break;
-          case 'annotations':
-            assistant.annotations = ev.annotations || [];
-            paint(true);
-            break;
-          case 'title':
-            if (ev.title) {
-              const c = currentConversation();
-              if (c) { c.title = ev.title; c.titleFinal = true; renderSidebar(); }
-            }
-            break;
-          case 'refusal':
-            assistant.refusal = ev.message || t('refusal');
-            break;
-          case 'usage':
-            assistant.usage = ev.usage;
-            stampCost(assistant, true);   // 发送时刻定档，之后不再漂
-            updateCtxChip(true);
-            break;
-          case 'finish':
-            assistant.finishReason = ev.reason;
-            break;
-          default:
-            break;
-        }
-      },
-    });
-  } finally {
-    assistant.streaming = false;
-    if (reasoningStart) assistant.reasoningSeconds = (performance.now() - reasoningStart) / 1000;
-  }
-
-  const calls = [...toolAcc.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((c) => c.function?.name);
-  if (calls.length) assistant.toolCalls = calls;
-  return calls;
+  await startRun({ conv, mode: 'send', input: { text, attachments, clientId: userMsg.id } });
 }
 
 function renderToolCardsLive(refs, assistant) {
@@ -2097,12 +1993,12 @@ function renderToolCardsLive(refs, assistant) {
 
 function stopStreaming() {
   if (!state.busy && !state.stopped) return;
-  // abort 只对「正在读流」有效；工具执行阶段是普通 HTTP 请求（可能几秒到几十秒），
-  // 所以还要立一个 stopped 标志，让工具轮/工具循环尽早退出，不能只 abort 了事。
+  // 服务端 run 有两个阶段：读流（可被 abort 打断）与工具执行（普通 async，只能靠标志位）。
+  // 两个都要通知：先让本地连接断开，再让服务端把这一轮收掉。
   state.stopped = true;
-  state.controller?.abort();
-  // 只停读流，不把 busy 清掉：按钮保持「停止」直到 runStream 真正收尾。
-  // 否则工具还在跑、按钮却变回发送，用户再发消息就会留下残缺 tool_calls 导致 400。
+  state.handle?.abort();
+  if (state.runId) abortChat(state.runId).catch(() => {});
+  // 只停读流，不把 busy 清掉：按钮保持「停止」直到 run 真正收尾。
   state.streaming = false;
   updateComposerState();
   document.querySelectorAll('.msg .md.cursor').forEach((n) => n.classList.remove('cursor'));
@@ -2116,26 +2012,15 @@ function trimToolArtifacts(conv) {
   while (conv.messages.length && orphan(conv.messages[conv.messages.length - 1])) conv.messages.pop();
 }
 
-function regenerate(m) {
+async function regenerate(m) {
   const conv = currentConversation();
   if (!conv) return;
   normalizeConv(conv);
-  // 保留旧回答，在同一父节点下挂一个新分支；旧版本可用切换器回看
-  const assistant = {
-    id: uid('a'), role: 'assistant', content: '', reasoning: '', annotations: [],
-    serverToolCalls: [], model: settings.model, createdAt: Date.now(), streaming: true,
-  };
-  appendBranch(conv, m.parentId ?? null, [assistant]);
-  state.busy = true;
-  state.streaming = true;
-  state.controller = new AbortController();
-  updateComposerState();
-  renderChat();
-  const history = visibleMessages(conv).slice(0, -1);
-  runStream({ conv, assistant, history });
+  // 旧回答保留，服务端会在同一父节点下挂一条新分支（版本切换器照旧可用）
+  await startRun({ conv, mode: 'regenerate', targetId: m.id });
 }
 
-function continueGeneration(m) {
+async function continueGeneration(m) {
   if (state.streaming) return;
   const conv = currentConversation();
   if (!conv) return;
@@ -2147,12 +2032,8 @@ function continueGeneration(m) {
   normalizeConv(conv);
   cutAfter(conv, m.id);
   m.streaming = true;
-  state.busy = true;
-  state.streaming = true;
-  state.controller = new AbortController();
-  updateComposerState();
   renderChat();
-  runStream({ conv, assistant: m, history: visibleMessages(conv).slice(0, -1), continueMode: true, prefix: m.content });
+  await startRun({ conv, mode: 'continue', targetId: m.id });
 }
 
 function startEdit(m) {
@@ -2197,19 +2078,11 @@ function startEdit(m) {
     const text = ta.value.trim();
     if (!text) return;
     normalizeConv(conv);
-    // 编辑后作为同一父节点下的新分支，原提问与原回答都保留
-    const userMsg = { ...m, id: uid('u'), content: text, attachments: editAtts.slice(), createdAt: Date.now() };
-    const assistant = {
-      id: uid('a'), role: 'assistant', content: '', reasoning: '', annotations: [],
-      serverToolCalls: [], model: settings.model, createdAt: Date.now(), streaming: true,
-    };
-    appendBranch(conv, m.parentId ?? null, [userMsg, assistant]);
-    saveConversations();
-    state.streaming = true;
-    state.controller = new AbortController();
-    updateComposerState();
+    // 编辑后作为同一父节点下的新分支，原提问与原回答都保留；本地先插，服务端沿用同一 id
+    const edited = { ...m, id: uid('u'), content: text, attachments: editAtts.slice(), createdAt: Date.now() };
+    appendBranch(conv, m.parentId ?? null, [edited]);
     renderChat();
-    runStream({ conv, assistant, history: visibleMessages(conv).slice(0, -1) });
+    startRun({ conv, mode: 'edit', targetId: m.id, input: { text, attachments: editAtts.slice(), clientId: edited.id } });
   });
 }
 
@@ -3093,12 +2966,42 @@ function wire() {
   els.shell.addEventListener('click', (e) => {
     if (e.target === els.shell || e.target.classList.contains('input-main')) els.prompt.focus();
   });
-  els.shell.addEventListener('dragover', (e) => { e.preventDefault(); els.shell.classList.add('dragover'); });
+  // 拖文件 → 附件上传；拖选中的文字 → 插到光标处。
+  // 文本也必须 preventDefault 并自己插入：浏览器在 textarea 上的默认 drop 插入并不总是发生
+  // （dragover 一旦不被 cancel 就整条拖放链被放弃），不能指望默认行为。
+  const dragTypes = (e) => Array.from(e.dataTransfer?.types || []);
+  const isFileDrag = (e) => dragTypes(e).includes('Files');
+  const isTextDrag = (e) => {
+    const t = dragTypes(e);
+    return !t.includes('Files') && (t.includes('text/plain') || t.includes('text/html'));
+  };
+  const insertIntoPrompt = (text) => {
+    const p = els.prompt;
+    if (!p || !text) return;
+    const start = p.selectionStart ?? p.value.length;
+    const end = p.selectionEnd ?? start;
+    p.setRangeText(text, start, end, 'end');
+    p.focus();
+    // setRangeText 不触发 input：手动派发，草稿/composer 状态和高度才会同步
+    p.dispatchEvent(new Event('input', { bubbles: true }));
+    if (typeof autoGrow === 'function') autoGrow();
+  };
+  els.shell.addEventListener('dragover', (e) => {
+    if (!isFileDrag(e) && !isTextDrag(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    els.shell.classList.add('dragover');
+  });
   els.shell.addEventListener('dragleave', () => els.shell.classList.remove('dragover'));
   els.shell.addEventListener('drop', (e) => {
-    e.preventDefault();
     els.shell.classList.remove('dragover');
-    if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    if (dt.files?.length) { e.preventDefault(); handleFiles(dt.files); return; }
+    const text = dt.getData('text/plain') || dt.getData('text/uri-list') || '';
+    if (!text) return;
+    e.preventDefault();
+    insertIntoPrompt(text);
   });
 
   els.send.addEventListener('click', () => {
@@ -3306,7 +3209,8 @@ async function boot() {
   }
 
   mountCtxChip();
-  prefetchToolDefs();   // 用量面板要按真实请求统计 tools 段
+  // 用量面板按真实请求统计 tools 段，定义与测量都在服务端，这里只需触发一次预热
+  updateCtxChip(true);
   renderSidebar();
   renderChat();
   syncRoute();              // 首屏规范地址栏：欢迎页=根路径；有会话=/a/chat/s/<uuid>

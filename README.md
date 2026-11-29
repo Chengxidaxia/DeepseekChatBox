@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.17.1**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.17.2**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -235,18 +235,24 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 | `compress_history` | 压缩对话上下文 | 把较早消息交给子模型摘要，保留最近 N 条原文，返回新序列与节省的 token；不自动改写历史 |
 | `cmd_run` | **【危险】本机 cmd 执行命令** | 退出码 + stdout/stderr；默认关闭，见下 |
 
-- 工具定义由 `GET /api/tools/definitions` 下发，执行走 `POST /api/tools/call`，浏览器不接触 Key
-- 定义里的 `meta.web`（`search` / `fetch`）只用于前端区分「联网工具」与「本地工具」，发请求前会被剥掉；
-  `meta.cmd` 用于前端按 `cmdEnabled` 开关过滤
+- **对话端口**（v1.17.2）：`POST /api/chat/stream`（SSE 事件流）、`POST /api/chat/abort`、
+  `POST /api/chat/tool-result`（浏览器 eval 委托回传）、`GET /api/chat/status`、
+  `GET /api/chat/pending`、`POST /api/chat/measure`（上下文分段计量）、`POST /api/chat/send`（非流式，给插件/脚本）。
+- **对话循环在服务端**（v1.17.2）：浏览器只 `POST /api/chat/stream` 收事件、渲染 DOM。
+  请求构造、上下文裁剪、工具检索与执行、轮次控制、结果回填、落盘全在 `server/chat-run.cjs`，
+  Key 与工具实现都不出本机。
+- 工具定义由 `GET /api/tools/definitions` 下发（调试/外部调用用），主链路里由服务端直接取用
+- 定义里的 `meta.web`（`search` / `fetch`）供服务端区分「联网工具」与「本地工具」，出请求前会被剥掉；
+  `meta.cmd` / `meta.browser` / `meta.subagent` 用于按对应开关过滤
 - **工具按需加载（搜索引擎）**：44 个工具如果每次全量声明，光定义就约 5800 tokens/轮
   （新增这 6 个只多约 250 tokens，因为描述都控制在两行内）。
-  现在用 `public/js/tool-search.js` 的 BM25 检索：工具名 + 强关键词 + 描述分词打分，
+  现在用 `server/toolpick.cjs` 的 BM25 检索（v1.17.2 从 `public/js/tool-search.js` 整体搬来）：工具名 + 强关键词 + 描述分词打分，
   每轮只下发与当前问题相关的工具（设置 → 生成 → 「工具按需加载」可选 4/8/16/全部）。
   实测「算 128×0.85」只下发 calculator（约 150 tokens，省 97%）；
   **已在对话里调用过的工具会自动保留**，多轮工具循环不会断链。
 - **模型自己找工具（v1.9.0）**：`find_tool` 元工具常驻下发。模型判断现有工具不够用时，
   自己调 `find_tool(query)` 搜索工具目录 → 服务端返回匹配工具的名字/描述/参数 →
-  前端把这些名字记入 `foundTools`，下一轮自动追加进 `tools`，模型直接调用。
+  服务端把这些名字记入 `foundTools`，下一轮自动追加进 `tools`，模型直接调用。
   实测「算一下折扣」→ calculator + percentage，「检查端口」→ port_check。
   - **`list` 子指令（本次新增）**：`find_tool({action:"list"})`（或 `query:"list"/"全部"`）直接返回全部
     工具目录（名字 + 一句话说明，按 60 字截断），并把它们一并加入下一轮可用；
@@ -329,11 +335,11 @@ myplugin.zip
 
 | 侧 | hook 点 | 能力 API |
 |---|---|---|
-| `json` | 91 | 78 |
-| `js` / `py` | 169 | 147 |
+| `json` | 91 | 90 |
+| `js` / `py` | 169 | 200 |
 
 hook 覆盖：消息 / 上下文 / 请求响应 / 工具 / 会话 / 分组 / 设置 / 存储 / 界面 / 网络 / 应用 / 插件 / 模型 / 子智能体 / 附件 / 检索 / 用量。
-API 覆盖：消息 / 会话 / 工具 / hook / 事件总线 / KV / 配置 / 网络 / 文件 / 界面 / 日志 / 工具函数 / AI / 上下文 / 平台。
+API 覆盖：消息 / 会话 / 分组 / 工具 / hook / 事件总线 / KV / 配置 / 网络（含流式）/ 文件 / 界面 / 日志 / 工具函数 / AI / 上下文 / 插件治理 / 设置 / 附件 / 备份 / 定时任务 / 对话运行 / 运行观测 / token / 提示词 / 模型 / 平台。
 
 实测口径：`GET /api/cpl/catalog` 会返回真实数量，README 不写死估算值。
 
@@ -414,7 +420,7 @@ Cdcp.run
 #### Python 插件（v1.16.6：完整能力 + 可指定解释器）
 
 `scripts/*.py` 由一个**长驻** Python 子进程执行，通过 JSON Lines 双工协议与宿主通信，
-脚本里 `import cdcp` 就能拿到与 js 插件**同一套接口**（147 个 API、169 个 hook）：
+脚本里 `import cdcp` 就能拿到与 js 插件**同一套接口**（200 个 API、169 个 hook）：
 
 ```python
 import cdcp
@@ -503,7 +509,9 @@ cdcp.run()          # 必须调用：上报注册项并进入主循环
 
 #### 安全边界（不夸大）
 
-- 插件在**服务端执行**，权限需在 `data.json` 里声明（`net` / `fs` / `ui` / `tools` / `kv` / `config` / `ai` / `store` …）
+- 插件在**服务端执行**，权限需在 `data.json` 里声明，共 13 项：
+  `net` / `fs` / `ui` / `tools` / `kv` / `config` / `ai` / `store` / `log` / `events` / `hooks` / `chat` / `plugins`
+  （`chat` = 发起/中断服务端对话运行，`plugins` = 启停其它插件，这两项默认不授予）
 - `js` 走 `node:vm` 沙箱、`py` 走子进程；沙箱挡手滑，**挡不住蓄意逃逸** —— 只装信任的包
 - hook 处理器有超时（5s）与熔断（连续失败 5 次停 60s），插件异常不会拖垮主程序
 - 云端专版：**只接受 json 插件**（无可执行代码），插件定义存在浏览器侧、按账号隔离，服务端在请求内临时执行后即销毁
@@ -606,7 +614,7 @@ Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续�
 | 思考块展开状态保持 | v1.15.0 | 手动打开的历史思考块在重绘 / 模型状态切换后不被关闭，内容按消息 id 精确定位 |
 | 输入草稿按会话保留 | v1.15.0 | 切走时保留、切回时恢复；只存内存，刷新即丢，发送后作废 |
 | 会话草稿与思考块 | v1.15.0 | 输入草稿按会话保留（内存）、历史思考块展开状态不被重绘重置 |
-| **CPL 扩展加载器** | v1.16.0 | 插件 zip 安装 / 启停 / 卸载 / 热重载；169 个 hook + 147 个 API；json / js / py 三种写法 |
+| **CPL 扩展加载器** | v1.16.0 | 插件 zip 安装 / 启停 / 卸载 / 热重载；169 个 hook + 200 个 API；json / js / ts / py / lua / ruby 六种写法 |
 | 插件管理独立页 | v1.16.0 | 插件管理器是整页 `/cpl`（云端走 `#/cpl`），设置里点「插件」直接跳转，不再占用设置弹窗 |
 | 内置工具插件化 | v1.16.0 | 44 个内置工具全部通过 CPL 注册表登记，以后加工具走同一套注册 |
 | 上下文压缩 `compress_history` | v1.16.0 | 调子模型压缩历史，保留最近 N 条，报告节省 token |
@@ -637,19 +645,25 @@ deepseek-chatbox/
 ├─ server.mjs              静态服务 + 服务端存储 API + /api/ds/* 代理 + /api/mock/* 演示
 ├─ server/store-core.cjs   存储核心（原子写、备份、附件、Key 掩码），源码版与便携版共用
 ├─ server/tools-core.cjs   内置工具兼容入口：把内置插件交给 CPL、返回注册表视图（实现不在这里）
+├─ server/chat-core.cjs    对话请求构建 + 上游流式客户端（SSE 解析、错误归一）
+├─ server/chat-run.cjs     agent loop：轮次、工具执行、eval 委托、落盘、孤儿恢复
+├─ server/sse.cjs          下行 SSE 写入器（头 / 心跳 / 事件序列化）
+├─ server/toolpick.cjs     工具检索（BM25 + 中文 2-gram + 别名）
 ├─ server/lan-core.cjs     局域网口令（Cookie 会话、登录页、未授权拦截）
 ├─ server/cpl/             CPL 扩展加载器
 │  ├─ cpl.cjs              引擎：装载/生命周期/hook 分发/沙箱/用户隔离
 │  ├─ ids.cjs              ID 体系（namespace@版本条件:方法名，含区间与比较符）
 │  ├─ registry.cjs         注册表：工具/hook/API/UI、冲突仲裁、before-after 拓扑排序
-│  ├─ catalog.cjs          接口目录（169 hook / 147 API，含 json 子集）
+│  ├─ catalog.cjs          接口目录（169 hook / 200 API，含 json 子集）
 │  ├─ package.cjs          插件包校验（data.json、方法定义、路径安全）
 │  ├─ zip.cjs              零依赖 zip 读取
-│  ├─ api.cjs              能力桥（147 个 API 的实现）
+│  ├─ api.cjs              能力桥（200 个 API 的实现）
 │  ├─ jsruntime.cjs        js 运行时：生成 cdcp 库（index.js + index.d.ts）
 │  ├─ tsruntime.cjs        ts 转译：Node 内置类型擦除 + ESM→CJS 改写
 │  ├─ pyruntime.cjs        py 运行时：生成 cdcp 包 + 长驻子进程 JSON-Lines 协议
 │  ├─ langs.cjs            lua / ruby 运行时：cdcp 库 + LangWorker
+│  ├─ schema.cjs           设置项 schema（settings.* 的类型校验依据）
+│  ├─ schedule.cjs         插件定时任务（延时调用本插件 API，重启续跑）
 │  └─ builtin/             内置插件（自包含，和第三方插件同一条注册路径）
 │     ├─ tools.plugin.cjs  内置工具插件 cdcptools：把实现逐项注册进注册表
 │     └─ tools/
@@ -661,7 +675,7 @@ deepseek-chatbox/
 │  ├─ cpl-plugin.md        插件开发指南（包结构 / data.json / 五种写法 / 依赖与版本条件）
 │  ├─ cpl-ts.md            TypeScript 插件（转译规则 / 多文件 / 类型补全）
 │  ├─ cpl-langs.md         Lua / Ruby 插件
-│  ├─ cpl-api.md           147 个 API 全表
+│  ├─ cpl-api.md           200 个 API 全表
 │  ├─ cpl-hooks.md         169 个 hook 全表
 │  └─ builtin-tools.md     44 个内置工具清单
 ├─ data/                   运行时生成：设置 / 对话 / 附件 / 备份
@@ -680,8 +694,9 @@ deepseek-chatbox/
 │  ├─ index.html           结构 + 图标 sprite + 内联 wordmark
 │  ├─ css/tokens.css       官方设计令牌（明/暗）
 │  ├─ css/app.css          布局与组件
-│  ├─ js/app.js            主流程（渲染、流式、会话、语音）
-│  ├─ js/api.js            API 封装（payload 构造、SSE 解析、上传、TTS/ASR）
+│  ├─ js/app.js            主流程（事件消费、渲染、会话、语音）
+│  ├─ js/chat-client.js    对话客户端（SSE 消费、abort、eval 委托回传、token 测量）
+│  ├─ js/api.js            API 封装（模型列表、余额、上传、TTS/ASR）
 │  ├─ js/markdown.js       渲染管线（代码/公式/引用/Mermaid）
 │  ├─ js/store.js          本地存储与会话管理
 │  ├─ js/settings.js       设置弹窗
@@ -695,7 +710,6 @@ deepseek-chatbox/
 │  ├─ js/prompts.js        欢迎页预设（中英各 128 条）
 │  ├─ js/eval-tool.js      浏览器端 JS 执行工具
 │  ├─ js/import-official.js 官方导出包导入
-│  ├─ js/tool-search.js    工具检索（BM25 + 中文 2-gram + 别名）
 │  ├─ js/holiday.js        节假日查询（峰谷自动判断）
 │  ├─ assets/              logo-wordmark.svg / logo-whale.svg
 │  └─ vendor/              marked · highlight.js · katex(+fonts) · mermaid
@@ -841,7 +855,7 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 - 小工具（v1.7.0）：16 个工具全部加载；`calculator` 实测 `(128*0.85+32)/3=47`、`2^10+sqrt(81)=1033`，
   尝试 `__import__("os")` 被解析器拒绝（无 eval）；哈希 / Base64（含中文）/ URL 编码 / JSON 点路径 / 字数统计 / UUID / 随机抽取逐项通过
 - cmd 工具：开启时 `ver` 正确返回中文（GBK 自动解码），`ping -n 30` 配 1 秒超时被终止并标记；
-  关闭开关后直接调 `/api/tools/call` 被服务端拒绝；前端 `buildPayload` 实测关闭下发 14 个工具（无 `cmd_run`）、开启 15 个（含）
+  关闭开关后直接调 `/api/tools/call` 被服务端拒绝；服务端请求构建实测关闭下发 14 个工具（无 `cmd_run`）、开启 15 个（含）
 - 设置面板：截图核对红色危险提示与开关排版正常，无溢出
 
 ---

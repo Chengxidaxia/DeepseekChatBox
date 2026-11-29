@@ -101,4 +101,4 @@ cdcp.run()
 - [[JS 插件]]：注册工具 / hook / 插件 API / UI
 - [[Python 插件]]：`import cdcp` 的写法与解释器配置
 - [[CPL Hook 目录]]：169 个 hook 全表
-- [[CPL 接口文档]]：147 个 API 全表
+- [[CPL 接口文档]]：200 个 API 全表

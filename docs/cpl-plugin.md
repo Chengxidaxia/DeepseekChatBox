@@ -1,6 +1,6 @@
 # CPL 插件开发指南
 
-> 适用于 DeepSeek ChatBox **v1.17.1**（uniqueVersion `101701`）。
+> 适用于 DeepSeek ChatBox **v1.17.2**（uniqueVersion `101702`）。
 > CPL（ChatBox Plugin Loader）是内置的扩展加载器，插件以 **zip** 安装，可启停、卸载、热重载。
 > 一共三种写法：**json**（写在 `contents/`）、**js**（写在 `scripts/`）、**py**（写在 `scripts/`，可 `import cdcp`）。
 
@@ -23,7 +23,7 @@ myplug/
 | 写法 | 需要的文件 | 能做什么 |
 | --- | --- | --- |
 | json | `data.json` + `contents/*.json` | 在 hook 上做声明式的改写 / 调 API，不写代码 |
-| js | `data.json` + `scripts/*.js` | 完整能力：注册工具、hook、API、UI，调用全部 147 个接口 |
+| js | `data.json` + `scripts/*.js` | 完整能力：注册工具、hook、API、UI，调用全部 200 个接口 |
 | py | `data.json` + `scripts/*.py` | 同 js（`import cdcp` 后拥有同一套接口），适合已有 Python 脚本 |
 | 混合 | 三者可同时存在 | json 方法与 js / py 脚本一起加载，注册表合并 |
 
@@ -277,7 +277,7 @@ cdcp.run()
 | `events` | `events.*` |
 | `hooks` | `hooks.register` / `hooks.unregister` / `hooks.emit` |
 
-可用权限共 11 个：`net`、`fs`、`ui`、`tools`、`kv`、`config`、`ai`、`store`、`log`、`events`、`hooks`。
+可用权限共 13 个：`net`、`fs`、`ui`、`tools`、`kv`、`config`、`ai`、`store`、`log`、`events`、`hooks`、`chat`、`plugins`。
 
 ## 7. 依赖与版本条件
 

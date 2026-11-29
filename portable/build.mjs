@@ -106,7 +106,25 @@ const CPL_MODS = {
   subagent: 'server/cpl/builtin/tools/lib/subagent.cjs',
   /* tools/index.cjs 里延迟 require('../../../tokenizer-core.cjs')，同样按 basename 命中 */
   'tokenizer-core': 'server/tokenizer-core.cjs',
+  /* 服务端对话链路：入口直接取用（见下面的 globalThis.__CPL_* 暴露） */
+  sse: 'server/sse.cjs',
+  toolpick: 'server/toolpick.cjs',
+  'chat-core': 'server/chat-core.cjs',
+  'chat-run': 'server/chat-run.cjs',
+  schema: 'server/cpl/schema.cjs',
+  schedule: 'server/cpl/schedule.cjs',
 };
+
+/* loader 按 basename 命中模块，重名会静默互相覆盖，这里直接拦住 */
+{
+  const seen = new Map();
+  for (const [id, rel] of Object.entries(CPL_MODS)) {
+    const base = path.basename(rel, '.cjs');
+    if (base !== id) throw new Error(`CPL_MODS 的键必须等于文件名：${id} vs ${rel}`);
+    if (seen.has(base)) throw new Error(`CPL_MODS 出现重名 basename：${base}（${seen.get(base)} 与 ${rel}）`);
+    seen.set(base, rel);
+  }
+}
 /* 这些文件里有的内容本身就是别的语言源码（内嵌的 Python 代码），豁免检查 */
 const CPL_ESM_EXEMPT = new Set(['server/cpl/pyruntime.cjs']);
 /* 只认行首真正的 ESM 语句：注释里的 `import`、字符串里的字样都不算。
@@ -137,6 +155,12 @@ ${cplDefs}
   const cplMod = __load('cpl');
   globalThis.__CPL_TOOLSET = __load('index');
   globalThis.__CPL_BUILTIN_PLUGIN = __load('tools.plugin');
+  globalThis.__CPL_SSE = __load('sse');
+  globalThis.__CPL_TOOLPICK = __load('toolpick');
+  globalThis.__CPL_CHAT_CORE = __load('chat-core');
+  globalThis.__CPL_CHAT_RUN = __load('chat-run');
+  globalThis.__CPL_SCHEMA = __load('schema');
+  globalThis.__CPL_SCHEDULE = __load('schedule');
   return cplMod;
 })()`;
 

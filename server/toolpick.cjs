@@ -1,18 +1,19 @@
-/* 工具搜索引擎 —— 根据用户问题检索相关工具，按需下发，省 token。
+'use strict';
+/* 工具搜索引擎 —— 服务端版本，逐行移植自 public/js/tool-search.js。
  *
- * 设计：
- * 1) 每个工具在服务端定义里带 meta.keys（检索关键词）；这里也有一份同款兜底表
+ * 对话循环搬到服务端后，这里是唯一真源；前端那份已删除。
+ *
+ * 设计（沿用原实现）：
+ * 1) 每个工具在定义里带 meta.keys（检索关键词）；这里还有一份同款兜底表
  * 2) BM25 打分：词频 × 逆文档频率，长文档归一化；命中工具名权重加倍
- * 3) 中文按「连续汉字串 + 2-gram」切，英文按单词，避免依赖分词器
- * 4) (result) 始终带上「已在对话里调用过的工具」，保证多轮循环不断链
+ * 3) 中文按「连续汉字串 + 2-gram」切，英文按单词，不依赖分词器
+ * 4) 结果始终带上「已在对话里调用过的工具」，保证多轮循环不断链
  *
- * 零依赖、浏览器端同步执行，几十个工具耗时 < 1ms。
+ * 与前端版的唯一差异：allowed() 里 meta 缺失时按工具名兜底（CAPABILITY_BY_NAME）。
+ * 因为 api.cjs 重建 def 时曾经丢掉 meta，历史插件工具可能长期没有 meta。
  */
 
-// 工具名 → 检索关键词。与服务端 tools-core.cjs 的 meta.keys 保持一致。
-// 这里放一份兜底，即使服务端没给 meta 也能检索。
 // 工具名 → 强检索关键词（工具独有，命中即高相关）。通用词交给 description 的弱匹配。
-// 服务端 tools-core.cjs 里的 meta.keys 与这里保持一致即可；这里放兜底表。
 const TOOL_KEYS = {
   get_balance: ['余额', '充值', '欠费', '账户余额', '还有多少钱', '账户剩余', 'balance'],
   list_models: ['模型列表', '有哪些模型', '可用模型', '模型版本', 'list models', '支持图片'],
@@ -57,35 +58,28 @@ const TOOL_KEYS = {
   cmd_run: ['执行命令', 'cmd', '运行命令', '本机命令', '跑命令', 'powershell', 'shell'],
 };
 
-/* 常驻工具里「高频、说明很长」的几个：下发时只留精简说明省 token。
- * 关键：只改发给模型的 payload 副本；find_tool 的检索索引与返回仍读服务端完整定义。 */
-/** 常驻段里「高频只读」工具的固定顺序（见 api.js buildPayload） */
-export const COMPACT_STABLE_ORDER = ['get_balance', 'usage_stats', 'search_history', 'current_time', 'peak_status'];
+/* meta 缺失时的能力兜底：工具名 → 能力标记。
+ * 只在 d.meta 完全没有能力字段时使用，正常情况以 meta 为准。 */
+const CAPABILITY_BY_NAME = {
+  web_search: 'web',
+  fetch_url: 'web',
+  sub_agent: 'subagent',
+  eval: 'browser',
+  cmd_run: 'cmd',
+};
+
+/** 常驻段里「高频只读」工具的固定顺序（见 chat-core.buildPayload） */
+const COMPACT_STABLE_ORDER = ['get_balance', 'usage_stats', 'search_history', 'current_time', 'peak_status'];
 
 /* 常驻工具下发时只留最短说明，省 token。
- * 只影响发给模型的 payload 副本；find_tool 的检索索引与返回读服务端完整定义，
+ * 只影响发给模型的 payload 副本；find_tool 的检索索引与返回读完整定义，
  * find_tool 自身的定义也保持完整（它是常驻里唯一需要完整说明的）。 */
 const STABLE_COMPACT = {
-  get_balance: {
-    description: '查账户余额。无参数。',
-    params: {},
-  },
-  usage_stats: {
-    description: '本地用量统计：对话数、消息数、token 数。无参数。',
-    params: {},
-  },
-  search_history: {
-    description: '搜本地历史对话。',
-    params: { query: '关键词' },
-  },
-  current_time: {
-    description: '本机当前日期时间与星期。无参数。',
-    params: {},
-  },
-  peak_status: {
-    description: 'DeepSeek 当前是峰时还是谷时、下次切换时间。无参数。',
-    params: {},
-  },
+  get_balance: { description: '查账户余额。无参数。', params: {} },
+  usage_stats: { description: '本地用量统计：对话数、消息数、token 数。无参数。', params: {} },
+  search_history: { description: '搜本地历史对话。scope=local 只搜当前对话，global（默认）搜全部。', params: { query: '关键词', scope: 'local | global' } },
+  current_time: { description: '本机当前日期时间与星期。无参数。', params: {} },
+  peak_status: { description: 'DeepSeek 当前是峰时还是谷时、下次切换时间。无参数。', params: {} },
 };
 
 function compactStableDef(d) {
@@ -104,14 +98,21 @@ function compactStableDef(d) {
   };
 }
 
+/** 能力标记：优先 meta，缺失时按工具名兜底 */
+function capOf(def) {
+  const m = def?.meta || {};
+  if (m.web || m.cmd || m.browser || m.subagent) return m;
+  const c = CAPABILITY_BY_NAME[def?.function?.name];
+  if (!c) return m;
+  return c === 'web' ? { web: true } : { [c]: true };
+}
+
 /** 中文按 2-gram + 单字，英文/数字按单词。生成检索词数组 */
 function terms(text) {
   const s = String(text || '').toLowerCase();
   const out = [];
-  // 英文 / 数字 / base64 / json 这类
   for (const m of s.matchAll(/[a-z][a-z0-9_+-]*/g)) if (m[0].length > 1) out.push(m[0]);
   for (const m of s.matchAll(/\d+/g)) out.push(m[0]);
-  // 中文：连续汉字串整体 + 2-gram
   for (const m of s.matchAll(/[\u4e00-\u9fff]+/g)) {
     const run = m[0];
     if (run.length >= 2) out.push(run);
@@ -150,7 +151,7 @@ function buildIndex(defs) {
 const K1 = 1.5, B = 0.75;
 
 /** 检索：返回按相关度排序的 [{name,def,score}] */
-export function searchTools(defs, query, { topK = 8, minScore = 3 } = {}) {
+function searchTools(defs, query, { topK = 8, minScore = 3 } = {}) {
   const idx = buildIndex(defs);
   const qTerms = terms(query);
   const lower = String(query || '').toLowerCase();
@@ -201,7 +202,7 @@ export function searchTools(defs, query, { topK = 8, minScore = 3 } = {}) {
  * 这样模型换了问题、工具集合发生变化时，常驻段不变 → 前缀（system + 常驻 tools）照样命中缓存。
  * sticky 超上限时从尾部（最久未用、非常驻）淘汰。
  */
-export function pickTools(defs, query, {
+function pickTools(defs, query, {
   topK = 8,
   stable = [],          // 常驻工具名（顺序固定，永远排最前）
   always = [],          // 旧参数名，等同 stable
@@ -223,10 +224,11 @@ export function pickTools(defs, query, {
   const allowed = (n) => {
     const d = byName.get(n);
     if (!d) return false;
-    if (d?.meta?.cmd && !cmdEnabled) return false;
-    if (d?.meta?.browser && !evalEnabled) return false;
-    if (d?.meta?.subagent && !subAgentEnabled) return false;
-    if (d?.meta?.web && !stableNames.includes(n)) return false;   // 联网工具只由常驻段带入
+    const cap = capOf(d);
+    if (cap.cmd && !cmdEnabled) return false;
+    if (cap.browser && !evalEnabled) return false;
+    if (cap.subagent && !subAgentEnabled) return false;
+    if (cap.web && !stableNames.includes(n)) return false;   // 联网工具只由常驻段带入
     return true;
   };
 
@@ -273,4 +275,4 @@ export function pickTools(defs, query, {
   };
 }
 
-export { TOOL_KEYS, terms };
+module.exports = { TOOL_KEYS, CAPABILITY_BY_NAME, COMPACT_STABLE_ORDER, terms, searchTools, pickTools, capOf };

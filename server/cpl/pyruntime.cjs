@@ -42,7 +42,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
-const RUNTIME_REV = '3';      // cdcp 协议版本，内容不变就不重写磁盘文件
+const RUNTIME_REV = '4';      // cdcp 协议版本，内容不变就不重写磁盘文件
 const INIT_TIMEOUT = 15000;   // 脚本 import/初始化允许的时间
 const RPC_TIMEOUT = 30000;    // 单次宿主 API 调用超时
 const MAX_LINE = 8 * 1024 * 1024;
@@ -51,6 +51,7 @@ const MAX_LINE = 8 * 1024 * 1024;
 const NAMESPACES = [
   'messages', 'convs', 'groups', 'tools', 'hooks', 'events', 'kv', 'config', 'cache',
   'net', 'fs', 'ui', 'log', 'util', 'ai', 'ctx', 'plugin', 'cpl', 'store', 'platform',
+  'chat', 'runs', 'tokens', 'prompts', 'models', 'plugins', 'settings', 'attachments', 'backup', 'schedule',
 ];
 
 /* ------------------------------- cdcp 包源码 ------------------------------- */
@@ -166,7 +167,8 @@ __all__ = [
     "hook", "tool", "api_route", "run", "get", "require", "CplError",
     "api", "kv", "config", "log", "tools", "hooks", "events", "ui", "plugin", "cpl",
     "net", "fs", "util", "ai", "ctx", "store", "messages", "convs", "groups", "cache",
-    "platform", "PROTOCOL",
+    "platform", "chat", "runs", "tokens", "prompts", "models", "plugins", "settings",
+    "attachments", "backup", "schedule", "PROTOCOL",
 ]
 
 
@@ -364,6 +366,7 @@ def _bootstrap(script_paths):
 from . import (  # noqa: E402,F401
     ai, api, cache, config, convs, cpl, ctx, events, fs, groups, hooks, kv, log,
     messages, net, platform, plugin, store, tools, ui, util,
+    chat, runs, tokens, prompts, models, plugins, settings, attachments, backup, schedule,
 )
 `.trimStart();
 
@@ -481,6 +484,9 @@ const NS_DESC = {
   ui: '界面扩展', log: '插件日志', util: '纯函数工具', ai: '大模型通道',
   ctx: 'token 统计与截断', plugin: '插件自身信息', cpl: '加载器信息与 hook 目录',
   store: '应用存储（脱敏设置）', platform: '运行平台',
+  chat: '服务端对话运行', runs: '运行观测', tokens: 'token 计数与预算',
+  prompts: '系统提示与提醒', models: '模型与余额', plugins: '其它插件治理',
+  settings: '应用设置', attachments: '附件', backup: '备份', schedule: '定时任务',
 };
 
 /** 生成整套 cdcp 包的文件表：相对路径 → 源码 */

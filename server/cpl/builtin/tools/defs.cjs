@@ -58,11 +58,12 @@ module.exports = [
     type: 'function',
     function: {
       name: 'search_history',
-      description: '在本地历史对话里按关键词搜索，返回匹配的对话标题、时间和出处片段。用户提到「之前聊过的…」时使用。',
+      description: '按关键词搜索本地历史对话，返回匹配的对话标题、时间和出处片段。scope=local 只在当前这条对话里找（翻本会话之前说过什么），scope=global 在所有对话里找（找别的会话里聊过的内容，默认）。用户提到「之前聊过的…」「刚才说的…」时使用。',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string', description: '搜索关键词' },
+          scope: { type: 'string', enum: ['local', 'global'], description: 'local=只搜当前对话；global=搜所有对话（默认）' },
           limit: { type: 'integer', description: '返回条数，默认 5，最大 20' },
         },
         required: ['query'],

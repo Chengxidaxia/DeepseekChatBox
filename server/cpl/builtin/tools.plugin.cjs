@@ -41,6 +41,8 @@ module.exports = function registerBuiltinTools(api, host) {
         name,
         description: fn.description || '',
         parameters: fn.parameters || { type: 'object', properties: {}, additionalProperties: false },
+        // meta 要透传：宿主用它判断这个工具是不是联网/子智能体/浏览器/命令类
+        meta: def.meta,
         order: STABLE.has(name) ? order : 1000 + order,
         handler: async () => ({ ok: false, text: `${name} 只能在浏览器中执行，不支持服务端调用。` }),
       });
@@ -51,6 +53,7 @@ module.exports = function registerBuiltinTools(api, host) {
       name,
       description: fn.description || '',
       parameters: fn.parameters || { type: 'object', properties: {}, additionalProperties: false },
+      meta: def.meta,
       order: STABLE.has(name) ? order : 1000 + order,
       handler: async (args, callCtx) => handler(args || {}, callCtx || {}),
     });

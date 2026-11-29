@@ -7,11 +7,29 @@ const os = require('node:os');
 const path = require('node:path');
 const { qrMatrix, qrCapacity, QR_MAX_VERSION, QR_INPUT_MAX, qrPng, qrAscii } = require('../lib/qr.cjs');
 const { searchToolDefs } = require('../lib/toolindex.cjs');
+const { runCommand } = require('../lib/shell.cjs');
 const { subAgentConfig, sanitizeSubAgentPatch, runLocalSubAgent, testLocalSubAgent, SUB_AGENT_DEFAULTS } = require('../lib/subagent.cjs');
 
 module.exports = (ctx) => {
   const { store, definitions, call, log, dataDir } = ctx;
   return {
+    /* 本机命令执行：服务端 spawn cmd.exe，浏览器不参与；受设置开关与超时约束 */
+    async cmd_run(args = {}) {
+      const s = typeof store.rawSettings === 'function' ? store.rawSettings() : {};
+      if (s.cmdEnabled !== true) {
+        return { ok: false, text: '本机命令执行未开启：请到 设置 → 通用 → 允许执行本机命令 打开后再试。' };
+      }
+      const command = String(args.command || '').trim();
+      if (!command) return { ok: false, text: '缺少 command 参数。' };
+      const timeoutMs = Math.min(120000, Math.max(1000, Number(args.timeout_ms ?? args.timeoutMs) || 30000));
+      let cwd;
+      if (args.cwd) {
+        cwd = path.resolve(String(args.cwd));
+        if (!fs.existsSync(cwd)) return { ok: false, text: '工作目录不存在：' + cwd };
+      }
+      return runCommand({ command, cwd, timeoutMs });
+    },
+
     async current_time() {
       const d = new Date();
       const p = (n) => String(n).padStart(2, '0');

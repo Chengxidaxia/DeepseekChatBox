@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const RUNTIME_REV = '4';
+const RUNTIME_REV = '5';
 
 /** cdcp/index.js 的源码。导出的是工厂：createCdcp(__ctx) → 绑定当前插件的实例。 */
 const CDCP_JS_SOURCE = `'use strict';
@@ -167,7 +167,8 @@ module.exports = function createCdcp(__ctx) {
 
   /* 常用命名空间直接挂上，写起来短一点 */
   ['kv', 'config', 'net', 'fs', 'util', 'ai', 'ctx', 'store', 'messages', 'convs', 'groups',
-    'cache', 'platform', 'tools', 'hooks', 'events', 'cpl', 'pluginApi'].forEach(function (name) {
+    'cache', 'platform', 'tools', 'hooks', 'events', 'cpl', 'pluginApi',
+    'chat', 'runs', 'tokens', 'prompts', 'models', 'plugins', 'settings', 'attachments', 'backup', 'schedule'].forEach(function (name) {
     if (!api[name]) return;
     Object.defineProperty(cdcp, name === 'pluginApi' ? 'plugin_box' : name, {
       get: function () { return ns(name); },
@@ -243,6 +244,16 @@ const CDCP_JS_DTS = [
   '    readonly events: any;',
   '    readonly cpl: any;',
   '    readonly plugin_box: any;',
+  '    readonly chat: any;',
+  '    readonly runs: any;',
+  '    readonly tokens: any;',
+  '    readonly prompts: any;',
+  '    readonly models: any;',
+  '    readonly plugins: any;',
+  '    readonly settings: any;',
+  '    readonly attachments: any;',
+  '    readonly backup: any;',
+  '    readonly schedule: any;',
   '  }',
   '}',
   'declare const cdcp: cdcp.Cdcp;',

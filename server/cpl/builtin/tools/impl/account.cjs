@@ -97,31 +97,52 @@ module.exports = (ctx) => {
       return { ok: true, text, data: { conversations: convs.length, messages: msgs, prompt, completion, hit, tools, byModel } };
     },
 
-    async search_history(args = {}) {
+    async search_history(args = {}, callCtx = {}) {
       const q = String(args.query || '').trim();
       if (!q) return { ok: false, text: '缺少 query 参数。' };
+      // local 只翻当前这条对话，global 翻所有对话（默认，保持原有语义）
+      const scope = args.scope === 'local' ? 'local' : 'global';
+      const onlyId = args.convId || callCtx.convId || null;
+      if (scope === 'local' && !onlyId) {
+        return { ok: false, text: 'scope=local 需要会话上下文：在对话里直接调用即可，或显式传 convId。' };
+      }
       const limit = Math.min(20, Math.max(1, Number(args.limit) || 5));
       const lower = q.toLowerCase();
       const hits = [];
-      for (const c of store.listConversations()) {
+      const pool = scope === 'local'
+        ? [onlyId ? store.getConversation(onlyId) : null].filter(Boolean)
+        : store.listConversations();
+      for (const c of pool) {
         const title = c.title || '';
         let snippet = '';
+        let msgCount = 0;
         for (const m of c.messages || []) {
+          if (m.role !== 'user' && m.role !== 'assistant') continue;
           const content = String(m.content || '');
+          if (!content) continue;
           const idx = content.toLowerCase().indexOf(lower);
           if (idx >= 0) {
-            snippet = content.slice(Math.max(0, idx - 40), idx + 80).replace(/\s+/g, ' ');
-            break;
+            msgCount++;
+            if (!snippet) snippet = content.slice(Math.max(0, idx - 40), idx + 80).replace(/\s+/g, ' ');
           }
         }
         if (title.toLowerCase().includes(lower) || snippet) {
-          hits.push({ id: c.id, title: title || '(无标题)', updatedAt: c.updatedAt || c.createdAt, snippet });
+          hits.push({
+            id: c.id, title: title || '(无标题)',
+            updatedAt: c.updatedAt || c.createdAt || 0,
+            snippet, count: msgCount,
+          });
         }
         if (hits.length >= limit) break;
       }
-      if (!hits.length) return { ok: true, text: `没有找到包含「${q}」的历史对话。`, data: [] };
-      const text = hits.map((h, i) => `${i + 1}. [${h.title}]（${new Date(h.updatedAt).toLocaleString('zh-CN')}）${h.snippet ? '\n   …' + h.snippet + '…' : ''}`).join('\n');
-      return { ok: true, text, data: hits };
+      const where = scope === 'local' ? '当前对话' : '所有历史对话';
+      if (!hits.length) return { ok: true, text: `在${where}里没有找到包含「${q}」的内容。`, data: [] };
+      const text = hits.map((h, i) => (
+        scope === 'local'
+          ? `${i + 1}. 命中 ${h.count} 处${h.snippet ? '：\n   …' + h.snippet + '…' : ''}`
+          : `${i + 1}. [${h.title}]（${new Date(h.updatedAt).toLocaleString('zh-CN')}）${h.snippet ? '\n   …' + h.snippet + '…' : ''}`
+      )).join('\n');
+      return { ok: true, text: `在${where}里找到 ${hits.length} 条：\n${text}`, data: hits, };
     },
 
     async compress_history(args = {}, callCtx = {}) {

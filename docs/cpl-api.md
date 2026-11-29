@@ -1,6 +1,6 @@
 # CPL 接口文档
 
-> DeepSeek ChatBox v1.17.1（uniqueVersion `101701`）· 共 **147 个 API**、**169 个 hook**。
+> DeepSeek ChatBox v1.17.2（uniqueVersion `101702`）· 共 **200 个 API**、**169 个 hook**。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。
 
 ## 怎么调
@@ -46,7 +46,7 @@ def on_load():
 | `events` | `events.*` |
 | `hooks` | `hooks.register` / `hooks.unregister` |
 
-可用权限共 11 个：`net`、`fs`、`ui`、`tools`、`kv`、`config`、`ai`、`store`、`log`、`events`、`hooks`。
+可用权限共 13 个：`net`、`fs`、`ui`、`tools`、`kv`、`config`、`ai`、`store`、`log`、`events`、`hooks`、`chat`、`plugins`。
 
 ## 消息（`messages.*`，10 个）
 
@@ -171,7 +171,7 @@ def on_load():
 | `cache.delete` | 删缓存 | `key` |
 | `cache.clear` | 清空缓存 | — |
 
-## 网络（`net.*`，6 个）
+## 网络（`net.*`，7 个）
 
 HTTP 请求；`fetch` 返回结构化结果，`get/post/json` 是便捷封装
 
@@ -183,6 +183,7 @@ HTTP 请求；`fetch` 返回结构化结果，`get/post/json` 是便捷封装
 | `net.head` | HEAD 探测 | `url` |
 | `net.download` | 下载为 Buffer | `url`, `opts?` |
 | `net.json` | GET 并解析 JSON | `url`, `opts?` |
+| `net.stream` | 流式请求（SSE / 大响应分块） | `spec` |
 
 ## 文件（`fs.*`，9 个）
 
@@ -331,6 +332,128 @@ CPL 版本、插件列表、hook/API 目录、主动触发 hook
 | `platform.node` | Node 版本 | — |
 | `platform.isWindows` | 是否 Windows | — |
 | `platform.tmpDir` | 系统临时目录 | — |
+
+## 对话运行（`chat.*`，8 个）
+
+发起 / 中断 / 排队服务端对话运行，回传浏览器执行的委托
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `chat.send` | 发一条消息并阻塞到整轮完成 | `spec` |
+| `chat.start` | 发起一次运行，立即返回 runId | `spec` |
+| `chat.abort` | 中断某个运行 | `runId` |
+| `chat.status` | 运行 / 队列状态 | `spec` |
+| `chat.history` | 读取选中分支链的消息 | `spec` |
+| `chat.enqueue` | 会话忙时排队下一次运行 | `spec` |
+| `chat.pending` | 等待浏览器回传的委托 | `spec` |
+| `chat.toolResult` | 回传工具委托结果 | `spec` |
+
+## 运行观测（`runs.*`，6 个）
+
+运行列表、详情、事件回放、等待完成与工具耗时统计
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `runs.list` | 运行列表 | `filter` |
+| `runs.get` | 单个运行详情 | `runId` |
+| `runs.events` | 某个运行的事件回放 | `spec` |
+| `runs.wait` | 等待运行结束 | `runId`, `opts?` |
+| `runs.abortAll` | 停掉全部运行 | `spec` |
+| `runs.stats` | 运行与工具统计 | `filter` |
+
+## token（`tokens.*`，4 个）
+
+计数、分段预算与费用估算
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `tokens.count` | 统计一段文本的 token | `text` |
+| `tokens.countMessages` | 逐条统计消息 token | `messages` |
+| `tokens.budget` | 当前上下文剩余预算 | `spec` |
+| `tokens.cost` | 按用量估算费用 | `usage`, `model?` |
+
+## 提示词（`prompts.*`，5 个）
+
+系统提示的来源读写、时间地点提醒、合并后的生效设置
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `prompts.system` | 读系统提示及其来源 | `spec` |
+| `prompts.setSystem` | 写系统提示（全局或会话） | `spec` |
+| `prompts.reminder` | 读时间地点提醒配置 | — |
+| `prompts.setReminder` | 改提醒配置 | `patch` |
+| `prompts.effective` | 合并后的生效设置 | `spec` |
+
+## 模型（`models.*`，5 个）
+
+模型列表 / 切换 / 详情与账户余额
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `models.list` | 可用模型列表 | `opts?` |
+| `models.current` | 当前模型 | `spec` |
+| `models.set` | 切换模型（全局或会话） | `spec` |
+| `models.info` | 单个模型详情 | `id` |
+| `models.balance` | 账户余额 | — |
+
+## 其它插件（`plugins.*`，8 个）
+
+查看与启停其它插件（需 plugins 权限）
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `plugins.list` | 插件列表 | `opts?` |
+| `plugins.get` | 插件详情 | `id` |
+| `plugins.enable` | 启用插件 | `id` |
+| `plugins.disable` | 禁用插件（级联停依赖方） | `id` |
+| `plugins.reload` | 重载插件 | `opts?` |
+| `plugins.dependents` | 依赖它的插件 | `id` |
+| `plugins.unmet` | 未满足的前置条件 | `id` |
+| `plugins.logs` | 插件日志 | `id`, `opts?` |
+
+## 设置（`settings.*`，5 个）
+
+按 schema 读写应用设置
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `settings.all` | 全部公开设置 | — |
+| `settings.get` | 按点路径取设置 | `key` |
+| `settings.set` | 按点路径改设置 | `key`, `value` |
+| `settings.schema` | 设置项 schema | — |
+| `settings.effective` | 合并后的生效设置 | `spec` |
+
+## 附件（`attachments.*`，5 个）
+
+附件列表、读取、保存与移除
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `attachments.list` | 附件列表 | `filter` |
+| `attachments.get` | 附件元数据与路径 | `id` |
+| `attachments.read` | 读附件内容 | `spec` |
+| `attachments.save` | 保存附件 | `spec` |
+| `attachments.remove` | 移除附件 | `id` |
+
+## 备份（`backup.*`，3 个）
+
+创建、列出、恢复会话备份
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `backup.create` | 创建备份 | `opts?` |
+| `backup.list` | 备份列表 | — |
+| `backup.restore` | 从备份恢复 | `spec` |
+
+## 定时任务（`schedule.*`，3 个）
+
+延时调用本插件自己的 API，重启续跑
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `schedule.after` | 延时调用本插件 API | `spec` |
+| `schedule.list` | 定时任务列表 | — |
+| `schedule.cancel` | 取消定时任务 | `jobId` |
 
 ## apis（`apis.*`，3 个）
 

@@ -58,6 +58,25 @@ function createApiBridge({ cpl, plugin }) {
     if (!plugin.meta.permissions.includes(perm)) deny(perm);
   };
 
+  /* 对话 run / 核心能力由宿主注入；云端专版没有这些（host 为空）→ 明确报错 */
+  const currentConvId = () => cpl.host.getCurrentConv?.()?.id || null;
+  const hostRuns = () => {
+    const r = cpl.host.getChatRuns?.();
+    if (!r) throw new Error('宿主未提供对话运行能力（仅本地版可用）');
+    return r;
+  };
+  const hostCore = () => {
+    const c = cpl.host.getChatCore?.();
+    if (!c) throw new Error('宿主未提供对话核心（仅本地版可用）');
+    return c;
+  };
+  const dependentsOf = (id) => (cpl.dependentsOf ? cpl.dependentsOf(String(id)) : [])
+    .map((p) => ({ id: p.meta?.ns, name: p.meta?.name || '', enabled: Boolean(p.enabled), status: p.status || '' }));
+  const unmetOf = (id) => {
+    const why = cpl.unmetRequires ? cpl.unmetRequires(String(id)) : null;
+    return why ? [{ id: String(id), reason: why }] : [];
+  };
+
   const safeRel = (rel) => {
     const p = path.resolve(dataDir, String(rel || '').replace(/\\/g, '/'));
     if (!p.startsWith(path.resolve(dataDir) + path.sep) && p !== path.resolve(dataDir)) {
@@ -216,6 +235,10 @@ function createApiBridge({ cpl, plugin }) {
         const r = cpl.registry.registerTool({
           ns, id: tool.name,
           def: {
+            // meta 是给宿主/前端看的标记（web:'search'|'fetch'、subagent、browser、cmd）。
+            // 以前这里重建 def 时把它丢了，导致 buildPayload 里 def?.meta?.web 恒为 undefined，
+            // webSystemPrompt 从来没被注入过、联网工具也从没进常驻段。
+            ...(tool.meta && typeof tool.meta === 'object' ? { meta: tool.meta } : {}),
             type: 'function',
             function: {
               name: tool.name,
@@ -405,6 +428,56 @@ function createApiBridge({ cpl, plugin }) {
         const r = await fetch(String(url), { method: 'HEAD', signal: AbortSignal.timeout(15000) });
         return { ok: r.ok, status: r.status, headers: Object.fromEntries(r.headers.entries()) };
       },
+      /**
+       * 流式请求：逐块回调，不一次性塞进内存。
+       * spec: { url, method, headers, body, timeoutMs, onChunk(text), maxBytes }
+       * 返回 { ok, status, headers, text（累计，最多 maxBytes）, bytes, truncated }
+       */
+      async stream(spec = {}) {
+        need('net');
+        const url = String(spec.url || '');
+        if (!url) throw new Error('net.stream 需要 url');
+        const timeoutMs = Math.max(1000, Number(spec.timeoutMs) || 60000);
+        const maxBytes = Math.max(1024, Number(spec.maxBytes) || 64 * 1024 * 1024);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const r = await fetch(url, {
+            method: String(spec.method || 'GET').toUpperCase(),
+            headers: spec.headers || {},
+            body: spec.body === undefined ? undefined : (typeof spec.body === 'string' ? spec.body : JSON.stringify(spec.body)),
+            signal: ctrl.signal,
+          });
+          if (!r.body) return { ok: r.ok, status: r.status, headers: Object.fromEntries(r.headers), text: '', bytes: 0, truncated: false };
+          const reader = r.body.getReader();
+          const dec = new TextDecoder();
+          let text = '';
+          let bytes = 0;
+          let truncated = false;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.length;
+            if (bytes > maxBytes) {
+              truncated = true;
+              try { await reader.cancel(); } catch { /* 已断 */ }
+              break;
+            }
+            const chunk = dec.decode(value, { stream: true });
+            text += chunk;
+            if (typeof spec.onChunk === 'function') {
+              try { spec.onChunk(chunk); } catch (e) { log.error('net.stream onChunk 抛错：' + e.message); }
+            }
+          }
+          return { ok: r.ok, status: r.status, headers: Object.fromEntries(r.headers), text, bytes, truncated };
+        } catch (e) {
+          if (e.name === 'AbortError') return { ok: false, status: 0, error: `超过 ${timeoutMs}ms 没有读完，已中止`, text: '', bytes: 0 };
+          throw e;
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+
       async download(url, opts = {}) {
         need('net');
         const r = await fetch(String(url), { signal: AbortSignal.timeout(30000) });
@@ -641,6 +714,502 @@ function createApiBridge({ cpl, plugin }) {
           loadBefore: plugin.meta.loadBefore || [], installedAt: plugin.meta.installedAt || null,
           builtin: Boolean(plugin.meta.builtin), dir: dataDir,
         };
+      },
+    },
+
+    /* -------------------------------- chat ------------------------------- */
+    chat: {
+      async send(spec = {}) {
+        need('chat');
+        const runs = hostRuns();
+        const convId = spec.convId || currentConvId();
+        if (!convId) throw new Error('chat.send 需要会话：传 convId，或在对话中调用');
+        const text = String(spec.text ?? '');
+        if (!text.trim()) throw new Error('chat.send 的 text 不能为空');
+        const { runId } = runs.start({
+          convId, mode: 'send',
+          input: { text, attachments: spec.attachments },
+          overrides: spec.opts || {},
+        });
+        const run = runs.runs.get(runId);
+        if (run?.done) await run.done;
+        const conv = findConv(convId);
+        return {
+          ok: !run?.error, runId, convId,
+          rounds: run?.round || 0, usage: run?.usage || null,
+          assistant: (conv?.messages || []).find((m) => m.id === run?.assistantId) || null,
+        };
+      },
+      start(spec = {}) {
+        need('chat');
+        const runs = hostRuns();
+        const convId = spec.convId || currentConvId();
+        if (!convId) throw new Error('chat.start 需要会话：传 convId，或在对话中调用');
+        return runs.start({
+          convId, mode: spec.mode || 'send',
+          input: { text: spec.text, attachments: spec.attachments },
+          targetId: spec.targetId || null,
+          overrides: spec.opts || {},
+        });
+      },
+      abort(runId) {
+        need('chat');
+        return hostRuns().abort(String(runId), 'plugin');
+      },
+      status(spec = {}) {
+        need('chat');
+        return hostRuns().status({ runId: spec.runId || null, convId: spec.convId || null });
+      },
+      history(spec = {}) {
+        need('chat');
+        const conv = spec.convId ? findConv(spec.convId) : cpl.host.getCurrentConv?.();
+        if (!conv) throw new Error('找不到会话');
+        const chain = cpl.host.getVisibleMessages ? cpl.host.getVisibleMessages(conv) : (conv.messages || []);
+        const limit = Math.max(1, Number(spec.limit) || 50);
+        const list = spec.chainOnly === false ? (conv.messages || []) : chain;
+        return {
+          convId: conv.id,
+          messages: list.slice(-limit).map((m) => ({
+            id: m.id, role: m.role, content: m.content || '',
+            reasoning: m.reasoning || '', toolCalls: m.toolCalls || [],
+            tool_call_id: m.tool_call_id || null, createdAt: m.createdAt || null,
+            usage: m.usage || null,
+          })),
+        };
+      },
+      enqueue(spec = {}) {
+        need('chat');
+        const convId = spec.convId || currentConvId();
+        if (!convId) throw new Error('chat.enqueue 需要会话');
+        return hostRuns().enqueue({ convId, text: String(spec.text ?? ''), overrides: spec.opts || {} });
+      },
+      pending(spec = {}) {
+        need('chat');
+        const runs = hostRuns();
+        const runId = spec.runId || null;
+        if (runId) return { delegations: runs.pending(runId) };
+        const st = runs.status({ convId: spec.convId || null });
+        return { delegations: st.runs.flatMap((r) => r.delegations || []) };
+      },
+      toolResult(spec = {}) {
+        need('chat');
+        return hostRuns().resolveToolResult(String(spec.runId || ''), spec || {});
+      },
+    },
+
+    /* -------------------------------- runs ------------------------------- */
+    runs: {
+      list(filter = {}) {
+        need('chat');
+        const st = hostRuns().status({ convId: filter?.convId || null });
+        const limit = Math.max(1, Number(filter?.limit) || 20);
+        return st.runs
+          .filter((r) => !filter?.state || r.state === filter.state)
+          .slice(0, limit);
+      },
+      get(runId) {
+        need('chat');
+        const runs = hostRuns();
+        const r = runs.runs.get(String(runId));
+        if (!r) return null;
+        const st = runs.status({ runId: String(runId) }).runs[0] || null;
+        return {
+          ...st,
+          rounds: r.round,
+          usage: r.usage || null,
+          model: r.overrides?.model || null,
+          error: r.error ? String(r.error.message || r.error) : null,
+          delegations: [...(r.delegations || new Map()).keys()],
+        };
+      },
+      events(spec = {}) {
+        need('chat');
+        const r = hostRuns().runs.get(String(spec.runId || ''));
+        if (!r) return [];
+        const since = Number(spec.since) || 0;
+        return (r.eventLog || []).filter((e) => e.seq > since);
+      },
+      async wait(runId, opts = {}) {
+        need('chat');
+        const r = hostRuns().runs.get(String(runId || ''));
+        if (!r) throw new Error('运行不存在：' + runId);
+        const timeoutMs = Math.max(1000, Number(opts?.timeoutMs) || 120000);
+        let timer;
+        const timeout = new Promise((res) => { timer = setTimeout(() => res('timeout'), timeoutMs); });
+        const done = (r.done || Promise.resolve()).then(() => 'done');
+        const which = await Promise.race([done, timeout]);
+        clearTimeout(timer);
+        if (which === 'timeout') return { timeout: true, state: r.state };
+        return { ok: !r.error, reason: r.state, rounds: r.round, usage: r.usage || null };
+      },
+      abortAll(spec = {}) {
+        need('chat');
+        const runs = hostRuns();
+        const st = runs.status({ convId: spec?.convId || null });
+        let n = 0;
+        for (const r of st.runs) {
+          if (r.state === 'running' || r.state === 'delegating' || r.state === 'queued') {
+            if (runs.abort(r.runId, 'plugin').ok) n++;
+          }
+        }
+        return { aborted: n };
+      },
+      stats(filter = {}) {
+        need('chat');
+        const runs = hostRuns();
+        const convId = filter?.convId || null;
+        const all = [...runs.runs.values()].filter((r) => !convId || r.convId === convId);
+        const byTool = new Map();
+        let rounds = 0, tokensIn = 0, tokensOut = 0, toolCalls = 0;
+        for (const r of all) {
+          rounds += r.round || 0;
+          const u = r.usage || {};
+          tokensIn += Number(u.prompt_tokens || 0);
+          tokensOut += Number(u.completion_tokens || 0);
+          for (const rec of r.toolResults || []) {
+            toolCalls++;
+            const cur = byTool.get(rec.name) || { name: rec.name, count: 0, totalMs: 0 };
+            cur.count++; cur.totalMs += Number(rec.ms) || 0;
+            byTool.set(rec.name, cur);
+          }
+        }
+        const slowest = [...byTool.values()]
+          .map((x) => ({ name: x.name, count: x.count, avgMs: Math.round(x.totalMs / Math.max(1, x.count)) }))
+          .sort((a, b) => b.avgMs - a.avgMs)
+          .slice(0, 10);
+        return { runs: all.length, rounds, toolCalls, tokensIn, tokensOut, slowestTools: slowest };
+      },
+    },
+
+    /* ------------------------------- tokens ------------------------------ */
+    tokens: {
+      count(text) {
+        const core = hostCore();
+        return { count: core.estimateTokens(String(text ?? '')), model: cpl.host.publicSettings?.().model || '' };
+      },
+      countMessages(messages) {
+        const core = hostCore();
+        const list = Array.isArray(messages) ? messages : [];
+        const perMessage = list.map((m) => (typeof m === 'string' ? core.estimateTokens(m) : core.apiMsgTokens({
+          role: m.role, content: m.content,
+          tool_calls: m.tool_calls || m.toolCalls,
+        })));
+        return { count: perMessage.reduce((a, b) => a + b, 0), perMessage };
+      },
+      budget(spec = {}) {
+        const core = hostCore();
+        const conv = spec?.convId ? findConv(spec.convId) : cpl.host.getCurrentConv?.();
+        if (!conv) throw new Error('找不到会话');
+        const settings = core.effectiveSettings(conv, spec?.overrides || null);
+        const chain = cpl.host.getVisibleMessages ? cpl.host.getVisibleMessages(conv) : (conv.messages || []);
+        const m = core.measure(chain, { settings });
+        const limit = Number(settings.contextLimit) || 0;
+        const cap = limit > 0 ? limit : 1048576;
+        return {
+          limit: cap, used: m.total, remaining: Math.max(0, cap - m.total),
+          willTrim: limit > 0 && m.total > limit,
+          dropRounds: limit > 0 && m.total > limit ? 1 : 0,
+        };
+      },
+      cost(usage, model) {
+        return hostCore().cost(usage, model);
+      },
+    },
+
+    /* ------------------------------- prompts ----------------------------- */
+    prompts: {
+      system(spec = {}) {
+        const conv = spec?.convId ? findConv(spec.convId) : cpl.host.getCurrentConv?.();
+        const core = hostCore();
+        const settings = core.effectiveSettings(conv);
+        const global = cpl.host.publicSettings?.().systemPrompt || '';
+        const convOwn = conv?.settings?.systemPrompt;
+        const group = conv && conv.groupId
+          ? (cpl.host.getGroups?.() || []).find((g) => g.id === conv.groupId)?.settings?.systemPrompt
+          : undefined;
+        const source = convOwn !== undefined ? 'conv' : (group !== undefined ? 'group' : 'global');
+        return { text: settings.systemPrompt || '', source, inherited: source !== 'conv', global };
+      },
+      setSystem(spec = {}) {
+        need('store');
+        const text = String(spec?.text ?? '');
+        if (spec?.convId) {
+          const conv = findConv(spec.convId);
+          if (!conv) throw new Error('会话不存在：' + spec.convId);
+          conv.settings = { ...(conv.settings || {}), systemPrompt: text, custom: true };
+          conv.updatedAt = Date.now();
+          cpl.host.touchConv?.(conv);
+          return { ok: true, text, scope: 'conv' };
+        }
+        cpl.host.patchSettings?.({ systemPrompt: text });
+        return { ok: true, text, scope: 'global' };
+      },
+      reminder() {
+        const r = cpl.host.publicSettings?.().reminder || {};
+        return {
+          enabled: r.enabled !== false, location: r.location || '',
+          language: r.language || '中文', platform: 'Web',
+          content: hostCore().buildReminder(r)?.content || '',
+        };
+      },
+      setReminder(patch = {}) {
+        need('store');
+        const cur = cpl.host.publicSettings?.().reminder || {};
+        const next = { ...cur, ...(patch || {}) };
+        cpl.host.patchSettings?.({ reminder: next });
+        return { ok: true, reminder: next };
+      },
+      effective(spec = {}) {
+        const core = hostCore();
+        const conv = spec?.convId ? findConv(spec.convId) : cpl.host.getCurrentConv?.();
+        const s = core.effectiveSettings(conv, spec?.overrides || null);
+        return {
+          systemPrompt: s.systemPrompt || '', reminder: s.reminder || {},
+          model: s.model, thinking: s.thinking !== false, effort: s.effort || '',
+          search: Boolean(s.search), readUrl: Boolean(s.readUrl),
+          localTools: s.localTools !== false, toolTopK: Number(s.toolTopK) || 8,
+          contextLimit: Number(s.contextLimit) || 0, maxTokens: Number(s.maxTokens) || 0,
+        };
+      },
+    },
+
+    /* -------------------------------- models ----------------------------- */
+    models: {
+      async list(opts = {}) {
+        return hostCore().listModels({ refresh: Boolean(opts?.refresh) });
+      },
+      current(spec = {}) {
+        const core = hostCore();
+        const conv = spec?.convId ? findConv(spec.convId) : cpl.host.getCurrentConv?.();
+        const s = core.effectiveSettings(conv);
+        return {
+          global: cpl.host.publicSettings?.().model || '',
+          conv: conv?.settings?.model || null,
+          effective: s.model,
+        };
+      },
+      set(spec = {}) {
+        need('store');
+        const id = String(spec?.id || '').trim();
+        if (!id) throw new Error('models.set 需要 id');
+        if (spec?.convId) {
+          const conv = findConv(spec.convId);
+          if (!conv) throw new Error('会话不存在：' + spec.convId);
+          conv.settings = { ...(conv.settings || {}), model: id, custom: true };
+          conv.updatedAt = Date.now();
+          cpl.host.touchConv?.(conv);
+          return { ok: true, model: id, scope: 'conv' };
+        }
+        cpl.host.patchSettings?.({ model: id });
+        return { ok: true, model: id, scope: 'global' };
+      },
+      async info(id) {
+        const list = await hostCore().listModels();
+        return list.find((m) => m.id === id) || null;
+      },
+      async balance() {
+        return hostCore().balance();
+      },
+    },
+
+    /* ------------------------------- plugins ----------------------------- */
+    plugins: {
+      list(opts = {}) {
+        need('plugins');
+        const list = cpl.listPlugins() || [];
+        const rows = list.map((p) => ({
+          id: p.meta?.ns || p.id, name: p.meta?.name || '',
+          version: p.meta?.version || '', uniqueVersion: p.meta?.uniqueVersion || '',
+          enabled: Boolean(p.enabled), status: p.status || 'loaded',
+          toolCount: Number(p.stats?.tools?.count ?? p.stats?.counts?.tools ?? 0),
+          builtin: Boolean(p.meta?.builtin),
+        }));
+        return opts?.enabledOnly ? rows.filter((r) => r.enabled) : rows;
+      },
+      get(id) {
+        need('plugins');
+        const p = cpl.getPlugin(String(id));
+        if (!p) return null;
+        return {
+          id: p.meta?.ns || id, meta: p.meta || {}, enabled: Boolean(p.enabled),
+          status: p.status || 'loaded', stats: p.stats || {},
+          requires: p.meta?.requires || [], loadAfter: p.meta?.loadAfter || [],
+          dependents: dependentsOf(String(id)),
+          unmet: unmetOf(String(id)),
+        };
+      },
+      async enable(id) {
+        need('plugins');
+        const unmet = unmetOf(String(id));
+        if (unmet.length) throw new Error('前置条件未满足：' + unmet.map((x) => `${x.id}（${x.reason}）`).join('、'));
+        const p = await cpl.setEnabled(String(id), true);
+        return { ok: true, plugin: p ? { id: p.meta?.ns, name: p.meta?.name, enabled: p.enabled } : null };
+      },
+      async disable(id) {
+        need('plugins');
+        const stopping = dependentsOf(String(id)).filter((x) => x.enabled);
+        const p = await cpl.setEnabled(String(id), false);
+        return { ok: true, stopped: stopping.map((x) => x.id), plugin: p ? { id: p.meta?.ns, enabled: p.enabled } : null };
+      },
+      async reload(opts = {}) {
+        need('plugins');
+        if (opts?.id) {
+          const r = await cpl.reloadAll();
+          return { ok: true, ...r };
+        }
+        const r = await cpl.reloadAll();
+        return { ok: true, ...r };
+      },
+      dependents(id) {
+        need('plugins');
+        return dependentsOf(String(id));
+      },
+      unmet(id) {
+        need('plugins');
+        return unmetOf(String(id));
+      },
+      logs(id, opts = {}) {
+        need('plugins');
+        const limit = Math.max(1, Math.min(1000, Number(opts?.limit) || 200));
+        const rows = cpl.logsFor(String(id), limit) || [];
+        return rows.map((l) => ({ at: l.at || l.time || null, level: l.level || 'info', text: l.text || l.message || '' }));
+      },
+    },
+
+    /* ------------------------------- settings ---------------------------- */
+    settings: {
+      all() {
+        return cpl.host.publicSettings?.() || {};
+      },
+      get(key) {
+        const k = String(key || '');
+        if (!k) throw new Error('settings.get 需要 key');
+        const obj = cpl.host.publicSettings?.() || {};
+        let cur = obj;
+        for (const part of k.split('.')) {
+          if (cur === null || cur === undefined) return null;
+          cur = cur[part];
+        }
+        return cur === undefined ? null : cur;
+      },
+      set(key, value) {
+        need('store');
+        const schema = require('./schema.cjs');
+        const r = schema.coerce(String(key || ''), value);
+        if (!r.ok) throw new Error(r.error);
+        if (String(key).includes('.')) {
+          // 嵌套项（reminder.* / prices.*）走对象补丁，别把整棵子树覆盖掉
+          const [head, ...rest] = String(key).split('.');
+          const cur = cpl.host.publicSettings?.()[head] || {};
+          const patch = { [head]: { ...cur } };
+          let node = patch[head];
+          for (let i = 0; i < rest.length - 1; i++) { node[rest[i]] = { ...(node[rest[i]] || {}) }; node = node[rest[i]]; }
+          node[rest[rest.length - 1]] = r.value;
+          cpl.host.patchSettings?.(patch);
+          return { ok: true, key, value: r.value };
+        }
+        cpl.host.patchSettings?.({ [key]: r.value });
+        return { ok: true, key, value: r.value };
+      },
+      schema() {
+        return cpl.host.settingsSchema?.() || require('./schema.cjs').all();
+      },
+      effective(spec = {}) {
+        const conv = spec?.convId ? findConv(spec.convId) : hostConv();
+        return hostCore().effectiveSettings(conv, spec?.overrides || null);
+      },
+    },
+
+    /* ----------------------------- attachments --------------------------- */
+    attachments: {
+      list(filter = {}) {
+        need('fs');
+        const all = cpl.host.attachments?.list?.() || [];
+        const f = filter || {};
+        let rows = all;
+        if (f.kind) rows = rows.filter((a) => String(a.mime || '').startsWith(f.kind === 'image' ? 'image/' : ''));
+        const limit = Math.max(1, Number(f.limit) || 200);
+        return rows.slice(0, limit).map((a) => ({
+          id: a.id, name: a.name, size: a.size, mime: a.mime, createdAt: a.createdAt,
+        }));
+      },
+      get(id) {
+        need('fs');
+        const rec = cpl.host.attachments?.get?.(String(id));
+        if (!rec) return null;
+        return { id: rec.id, name: rec.name, size: rec.size, mime: rec.mime, createdAt: rec.createdAt, path: rec.path };
+      },
+      read(spec = {}) {
+        need('fs');
+        const id = String(spec?.id || '');
+        if (!id) throw new Error('attachments.read 需要 id');
+        const rec = cpl.host.readAttachment ? cpl.host.readAttachment(id) : null;
+        const path = cpl.host.attachments?.path?.(id);
+        if (!path) return null;
+        const fsmod = require('fs');
+        const maxBytes = Math.max(1, Number(spec?.maxBytes) || 1048576);
+        const buf = fsmod.readFileSync(path);
+        const sliced = buf.length > maxBytes ? buf.subarray(0, maxBytes) : buf;
+        const as = spec?.as === 'base64' ? 'base64' : 'text';
+        void rec;
+        return {
+          ok: true, id,
+          text: as === 'text' ? sliced.toString('utf8') : undefined,
+          base64: as === 'base64' ? sliced.toString('base64') : undefined,
+          truncated: buf.length > maxBytes,
+          size: buf.length,
+        };
+      },
+      save(spec = {}) {
+        need('fs');
+        const name = String(spec?.name || 'attachment.bin');
+        const data = spec?.data;
+        if (data === undefined || data === null) throw new Error('attachments.save 需要 data');
+        const buf = Buffer.from(String(data), spec?.encoding === 'base64' ? 'base64' : 'utf8');
+        if (buf.length > 32 * 1024 * 1024) throw new Error('附件超过 32MB 上限');
+        const saved = cpl.host.attachments?.save?.(buf, name, spec?.mime || 'application/octet-stream');
+        return { ...saved, path: cpl.host.attachments?.path?.(saved.id) };
+      },
+      remove(id) {
+        need('fs');
+        return { ok: Boolean(cpl.host.attachments?.remove?.(String(id))) };
+      },
+    },
+
+    /* -------------------------------- backup ----------------------------- */
+    backup: {
+      create(opts = {}) {
+        need('fs');
+        return cpl.host.backup?.create?.(opts?.note ? String(opts.note) : '') || null;
+      },
+      list() {
+        need('fs');
+        return cpl.host.backup?.list?.() || [];
+      },
+      restore(spec = {}) {
+        need('fs');
+        const file = String(spec?.file || '');
+        if (!file) throw new Error('backup.restore 需要 file（用 backup.list 取文件名）');
+        return cpl.host.backup?.restore?.(file, spec?.mode === 'merge' ? 'merge' : 'replace') || null;
+      },
+    },
+
+    /* ------------------------------- schedule ---------------------------- */
+    schedule: {
+      after(spec = {}) {
+        const sch = cpl.host.getScheduler?.();
+        if (!sch) throw new Error('宿主未提供定时任务能力（仅本地版可用）');
+        return sch.after(ns, { ms: spec?.ms, name: spec?.name || spec?.api, args: spec?.args });
+      },
+      list() {
+        const sch = cpl.host.getScheduler?.();
+        if (!sch) return [];
+        return sch.list(ns);
+      },
+      cancel(jobId) {
+        const sch = cpl.host.getScheduler?.();
+        if (!sch) return { ok: false };
+        return sch.cancel(ns, jobId);
       },
     },
 

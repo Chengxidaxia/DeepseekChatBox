@@ -16,6 +16,10 @@ const { createLan } = require('./server/lan-core.cjs');
 const { createCpl } = require('./server/cpl/cpl.cjs');
 const { probePython, listPythons } = require('./server/cpl/pyruntime.cjs');
 const { probeLang, listLangs, LANGS } = require('./server/cpl/langs.cjs');
+const { createSse } = require('./server/sse.cjs');
+const { createChatCore } = require('./server/chat-core.cjs');
+const { createChatRuns, visibleMessages } = require('./server/chat-run.cjs');
+const tokenizerCore = require('./server/tokenizer-core.cjs');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -121,6 +125,26 @@ function openBrowser(url) {
 
 /* ------------------------------ CPL 扩展加载器 ------------------------------ */
 // 插件跑在服务端；host 把「当前会话/设置/token 统计」这类宿主能力借给插件。
+let chatCoreRef = null;
+let chatRunsRef = null;
+let schedulerRef = null;
+
+async function hostAiChat(messages, opts = {}) {
+  if (!chatCoreRef) throw new Error('对话核心未就绪');
+  const s = opts.settings || store.rawSettings();
+  const list = Array.isArray(messages) ? messages : [{ role: 'user', content: String(messages ?? '') }];
+  const payload = {
+    model: opts.model || s.model,
+    messages: list.map((m) => ({ role: m.role || 'user', content: String(m.content ?? '') })),
+    stream: false,
+    thinking: opts.thinking || { type: 'disabled' },
+    max_tokens: Number(opts.maxTokens) || 2048,
+  };
+  const json = await chatCoreRef.complete(payload, { signal: opts.signal });
+  const msg = json.choices?.[0]?.message || {};
+  return { ok: true, content: msg.content || '', reasoning: msg.reasoning_content || '', usage: json.usage || null };
+}
+
 const cpl = createCpl({
   dataDir: DATA_DIR,
   version: APP_VERSION,   // 读不到 package.json 时为空串，不再写死版本号
@@ -192,10 +216,73 @@ const cpl = createCpl({
       try { return require('./server/tokenizer-core.cjs').tokenize(String(text ?? '')).count; }
       catch { return Math.ceil(String(text ?? '').length / 1.6); }
     },
+    /* 对话 run 与 AI 通道：装配在 createCpl 之后，这里用闭包取 */
+    getChatRuns: () => chatRunsRef,
+    getChatCore: () => chatCoreRef,
+    getSystemPrompt: () => (chatCoreRef ? chatCoreRef.systemPromptFor(null) : ''),
+    getScheduler: () => schedulerRef,
+    getVisibleMessages: (conv) => visibleMessages(conv),
+    settingsSchema: () => require('./server/cpl/schema.cjs').all(),
+    attachments: {
+      list: () => store.listAttachments(),
+      get: (id) => {
+        const rec = store.readAttachment(id);
+        return rec ? { ...rec.meta, path: store.attachmentPath(id) } : null;
+      },
+      path: (id) => store.attachmentPath(id),
+      save: (buf, name, mime) => store.saveAttachment(buf, name, mime),
+      remove: (id) => store.deleteAttachment(id),
+    },
+    backup: {
+      create: (note) => store.backupNow(note),
+      list: () => store.listBackups(),
+      restore: (file, mode) => store.restoreBackup(file, mode),
+    },
+    aiChat: (messages, opts) => hostAiChat(messages, opts),
+    aiComplete: (prompt, opts) => hostAiChat([{ role: 'user', content: String(prompt ?? '') }], opts),
+    aiCompress: (messages, opts) => hostAiChat(
+      [{ role: 'system', content: '把下面的对话压缩成结构化摘要，保留关键事实、数字、结论与未完成任务。' },
+        ...(Array.isArray(messages) ? messages : [{ role: 'user', content: String(messages ?? '') }])],
+      opts,
+    ),
   },
 });
 
 const tools = createTools({ store, log, dataDir: DATA_DIR, cpl });
+
+/* ------------------------ 服务端对话运行（agent loop） ------------------------ */
+const chatCore = createChatCore({
+  store,
+  tools,
+  log,
+  tokenize: (t) => tokenizerCore.tokenize(String(t ?? '')),
+  mockBase: `http://127.0.0.1:${PORT}`,
+});
+chatCoreRef = chatCore;
+
+const chatRuns = createChatRuns({
+  store,
+  cpl,
+  core: chatCore,
+  log,
+  maxRounds: Number(store.rawSettings().maxToolRounds) || 1024,
+});
+chatRunsRef = chatRuns;
+chatRuns.recover();
+
+const { createScheduler } = require('./server/cpl/schedule.cjs');
+const scheduler = createScheduler({
+  dataDir: DATA_DIR,
+  log,
+  // 定时任务只允许调本插件自己的 API
+  invoke: async (ns, name, args) => {
+    const entry = cpl.registry.apis.get(`${ns}:${name}`);
+    if (!entry || typeof entry.fn !== 'function') throw new Error(`插件 API 不存在：${ns}:${name}`);
+    return entry.fn(args);
+  },
+});
+schedulerRef = scheduler;
+
 const lan = LAN_OPEN && !NO_AUTH ? createLan({ dataDir: DATA_DIR, log }) : null;
 
 const MIME = {
@@ -654,6 +741,78 @@ const requestHandler = async (req, res) => {
       const body = await readJson(req);
       if (!body || !body.name) return sendJson(res, 400, { ok: false, text: 'name 必填' });
       return sendJson(res, 200, await tools.call(body.name, body.arguments, { convId: body.convId || null }));
+    }
+
+    /* ---------------------------- 服务端对话运行 ---------------------------- */
+    if (p === '/api/chat/stream' && method === 'POST') {
+      const body = await readJson(req);
+      const mode = body?.mode || 'send';
+      // 先做只读校验：409/404 要能在 SSE 头之前返回，否则前端只能靠事件猜
+      const pre = chatRuns.precheck({ convId: body?.convId, mode });
+      if (!pre.ok) return sendJson(res, pre.status || 400, { ok: false, error: pre.message, code: pre.code });
+      const sse = createSse(res, { heartbeatMs: 15000 });
+      sse.writeHead();
+      try {
+        chatRuns.start({
+          convId: body.convId, mode,
+          input: body.input || {}, targetId: body.targetId || null,
+          overrides: body.overrides || {}, sink: sse,
+        });
+      } catch (e) {
+        sse.event('run.error', { runId: null, code: e.code || 'EBADMODE', message: e.message, retryable: false });
+        sse.close('error');
+      }
+      return;
+    }
+    if (p === '/api/chat/abort' && method === 'POST') {
+      const body = await readJson(req);
+      if (!body?.runId) return sendJson(res, 400, { ok: false, error: 'runId 必填' });
+      return sendJson(res, 200, { ok: true, ...chatRuns.abort(body.runId, body.reason || 'user') });
+    }
+    if (p === '/api/chat/tool-result' && method === 'POST') {
+      const body = await readJson(req);
+      const r = chatRuns.resolveToolResult(body?.runId, body || {});
+      return sendJson(res, r.ok ? 200 : 409, r);
+    }
+    if (p === '/api/chat/status' && method === 'GET') {
+      const u = new URL(req.url, 'http://localhost');
+      return sendJson(res, 200, {
+        ok: true,
+        ...chatRuns.status({ runId: u.searchParams.get('runId') || null, convId: u.searchParams.get('convId') || null }),
+      });
+    }
+    if (p === '/api/chat/pending' && method === 'GET') {
+      const u = new URL(req.url, 'http://localhost');
+      return sendJson(res, 200, { ok: true, delegations: chatRuns.pending(u.searchParams.get('runId') || '') });
+    }
+    if (p === '/api/chat/measure' && method === 'POST') {
+      const body = await readJson(req);
+      const conv = body?.convId ? store.getConversation(body.convId) : null;
+      if (!conv) return sendJson(res, 404, { ok: false, error: '会话不存在' });
+      const settings = chatCore.effectiveSettings(conv, body.overrides || {});
+      return sendJson(res, 200, { ok: true, ...chatCore.measure(visibleMessages(conv), { settings }) });
+    }
+    if (p === '/api/chat/send' && method === 'POST') {
+      const body = await readJson(req);
+      const pre = chatRuns.precheck({ convId: body?.convId, mode: 'send' });
+      if (!pre.ok) return sendJson(res, pre.status || 400, { ok: false, error: pre.message, code: pre.code });
+      let started;
+      try {
+        started = chatRuns.start({
+          convId: body.convId, mode: 'send',
+          input: { text: body.text, attachments: body.attachments }, overrides: body.overrides || {},
+        });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message, code: e.code || 'EEMPTY' });
+      }
+      const run = chatRuns.runs.get(started.runId);
+      await run.done;
+      const chain = visibleMessages(store.getConversation(body.convId));
+      return sendJson(res, 200, {
+        ok: !run.error, runId: started.runId, rounds: run.round, usage: run.usage,
+        assistant: chain[chain.length - 1] || null,
+        error: run.error ? run.error.message : undefined,
+      });
     }
 
     /* ------------------------------- CPL ------------------------------- */

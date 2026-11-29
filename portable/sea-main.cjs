@@ -20,6 +20,12 @@ const _createStore = typeof createStore !== 'undefined' ? createStore : require(
 const _createTools = typeof createTools !== 'undefined' ? createTools : require('../server/tools-core.cjs').createTools;
 const _createCpl = typeof createCpl !== 'undefined' ? createCpl : require('../server/cpl/cpl.cjs').createCpl;
 const _createLan = typeof createLan !== 'undefined' ? createLan : require('../server/lan-core.cjs').createLan;
+/* 对话链路：打包后由 CPL 内联 loader 暴露到 globalThis，源码模式回落到磁盘 */
+const _sseMod = globalThis.__CPL_SSE || require('../server/sse.cjs');
+const _chatCoreMod = globalThis.__CPL_CHAT_CORE || require('../server/chat-core.cjs');
+const _chatRunMod = globalThis.__CPL_CHAT_RUN || require('../server/chat-run.cjs');
+const _schedulerMod = globalThis.__CPL_SCHEDULE || require('../server/cpl/schedule.cjs');
+const _schemaMod = globalThis.__CPL_SCHEMA || require('../server/cpl/schema.cjs');
 
 const APP_ID = 'deepseek-chatbox';
 /* 版本号由 portable/build.mjs 在打包时从 package.json 注入（替换下面的占位符），
@@ -182,6 +188,25 @@ function lanAddresses(limit = 2) {
   return out.sort((x, y) => rank(x) - rank(y)).slice(0, limit);
 }
 
+let chatCoreRef = null;
+let chatRunsRef = null;
+let schedulerRef = null;
+
+async function seaAiChat(messages, opts = {}) {
+  if (!chatCoreRef) throw new Error('对话核心未就绪');
+  const st = opts.settings || store.rawSettings();
+  const list = Array.isArray(messages) ? messages : [{ role: 'user', content: String(messages ?? '') }];
+  const json = await chatCoreRef.complete({
+    model: opts.model || st.model,
+    messages: list.map((m) => ({ role: m.role || 'user', content: String(m.content ?? '') })),
+    stream: false,
+    thinking: opts.thinking || { type: 'disabled' },
+    max_tokens: Number(opts.maxTokens) || 2048,
+  }, { signal: opts.signal });
+  const msg = json.choices?.[0]?.message || {};
+  return { ok: true, content: msg.content || '', reasoning: msg.reasoning_content || '', usage: json.usage || null };
+}
+
 /* CPL 扩展加载器：插件装在 data/cpl/plugins 下，本地模式（可跑 js/py） */
 const cpl = _createCpl({
   dataDir: DATA_DIR,
@@ -240,10 +265,62 @@ const cpl = _createCpl({
       try { return (globalThis.__dsTokenize ? globalThis.__dsTokenize(String(text ?? '')) : null)?.count ?? Math.ceil(String(text ?? '').length / 1.6); }
       catch { return Math.ceil(String(text ?? '').length / 1.6); }
     },
+    getChatRuns: () => chatRunsRef,
+    getChatCore: () => chatCoreRef,
+    getSystemPrompt: () => (chatCoreRef ? chatCoreRef.systemPromptFor(null) : ''),
+    getScheduler: () => schedulerRef,
+    getVisibleMessages: (conv) => _chatRunMod.visibleMessages(conv),
+    settingsSchema: () => _schemaMod.all(),
+    attachments: {
+      list: () => store.listAttachments(),
+      get: (id) => { const r = store.readAttachment(id); return r ? { ...r.meta, path: store.attachmentPath(id) } : null; },
+      path: (id) => store.attachmentPath(id),
+      save: (buf, name, mime) => store.saveAttachment(buf, name, mime),
+      remove: (id) => store.deleteAttachment(id),
+    },
+    backup: {
+      create: (note) => store.backupNow(note),
+      list: () => store.listBackups(),
+      restore: (file, mode) => store.restoreBackup(file, mode),
+    },
+    aiChat: (messages, opts) => seaAiChat(messages, opts),
+    aiComplete: (prompt, opts) => seaAiChat([{ role: 'user', content: String(prompt ?? '') }], opts),
+    aiCompress: (messages, opts) => seaAiChat([{ role: 'system', content: '把下面的对话压缩成结构化摘要，保留关键事实、数字、结论与未完成任务。' }, ...(Array.isArray(messages) ? messages : [{ role: 'user', content: String(messages ?? '') }])], opts),
   },
 });
 
 const tools = _createTools({ store, log: (...a) => console.log('[tools]', ...a), dataDir: DATA_DIR, cpl });
+
+const chatCore = _chatCoreMod.createChatCore({
+  store, tools,
+  log: (...a) => console.log('[chat]', ...a),
+  tokenize: (t) => {
+    const r = globalThis.__dsTokenize ? globalThis.__dsTokenize(String(t ?? '')) : null;
+    return { count: r?.count ?? Math.ceil(String(t ?? '').length / 1.6) };
+  },
+  // 装配早于 basePort 定义，这里自己解析端口（argVal 在上面已定义）
+  mockBase: `http://127.0.0.1:${Number(argVal('--port') || process.env.PORT || 17321)}`,
+});
+chatCoreRef = chatCore;
+
+const chatRuns = _chatRunMod.createChatRuns({
+  store, cpl, core: chatCore,
+  log: (...a) => console.log('[chat]', ...a),
+  maxRounds: Number(store.rawSettings().maxToolRounds) || 1024,
+});
+chatRunsRef = chatRuns;
+chatRuns.recover();
+
+const scheduler = _schedulerMod.createScheduler({
+  dataDir: DATA_DIR,
+  log: (...a) => console.log('[schedule]', ...a),
+  invoke: async (ns, name, args) => {
+    const entry = cpl.registry.apis.get(`${ns}:${name}`);
+    if (!entry || typeof entry.fn !== 'function') throw new Error(`插件 API 不存在：${ns}:${name}`);
+    return entry.fn(args);
+  },
+});
+schedulerRef = scheduler;
 
 // 默认监听所有网卡：双击就能用手机打开（口令见启动日志）。
 // 只想本机用就加 --local-only；--lan 仍保留，等同于默认行为。
@@ -505,6 +582,71 @@ const server = http.createServer(async (req, res) => {
     }
 
     /* ------------------------------- CPL ------------------------------- */
+    /* ---------------------------- 服务端对话运行 ---------------------------- */
+    if (p === '/api/chat/stream' && method === 'POST') {
+      const body = await readJson(req);
+      const mode = body?.mode || 'send';
+      const pre = chatRuns.precheck({ convId: body?.convId, mode });
+      if (!pre.ok) return sendJson(res, pre.status || 400, { ok: false, error: pre.message, code: pre.code });
+      const sse = _sseMod.createSse(res, { heartbeatMs: 15000 });
+      sse.writeHead();
+      try {
+        chatRuns.start({
+          convId: body.convId, mode,
+          input: body.input || {}, targetId: body.targetId || null,
+          overrides: body.overrides || {}, sink: sse,
+        });
+      } catch (e) {
+        sse.event('run.error', { runId: null, code: e.code || 'EBADMODE', message: e.message, retryable: false });
+        sse.close('error');
+      }
+      return;
+    }
+    if (p === '/api/chat/abort' && method === 'POST') {
+      const body = await readJson(req);
+      if (!body?.runId) return sendJson(res, 400, { ok: false, error: 'runId 必填' });
+      return sendJson(res, 200, { ok: true, ...chatRuns.abort(body.runId, body.reason || 'user') });
+    }
+    if (p === '/api/chat/tool-result' && method === 'POST') {
+      const body = await readJson(req);
+      const r = chatRuns.resolveToolResult(body?.runId, body || {});
+      return sendJson(res, r.ok ? 200 : 409, r);
+    }
+    if (p === '/api/chat/status' && method === 'GET') {
+      const u = new URL(req.url, 'http://localhost');
+      return sendJson(res, 200, { ok: true, ...chatRuns.status({ runId: u.searchParams.get('runId') || null, convId: u.searchParams.get('convId') || null }) });
+    }
+    if (p === '/api/chat/pending' && method === 'GET') {
+      const u = new URL(req.url, 'http://localhost');
+      return sendJson(res, 200, { ok: true, delegations: chatRuns.pending(u.searchParams.get('runId') || '') });
+    }
+    if (p === '/api/chat/measure' && method === 'POST') {
+      const body = await readJson(req);
+      const conv = body?.convId ? store.getConversation(body.convId) : null;
+      if (!conv) return sendJson(res, 404, { ok: false, error: '会话不存在' });
+      const settings = chatCore.effectiveSettings(conv, body.overrides || {});
+      return sendJson(res, 200, { ok: true, ...chatCore.measure(_chatRunMod.visibleMessages(conv), { settings }) });
+    }
+    if (p === '/api/chat/send' && method === 'POST') {
+      const body = await readJson(req);
+      const pre = chatRuns.precheck({ convId: body?.convId, mode: 'send' });
+      if (!pre.ok) return sendJson(res, pre.status || 400, { ok: false, error: pre.message, code: pre.code });
+      let started;
+      try {
+        started = chatRuns.start({ convId: body.convId, mode: 'send', input: { text: body.text, attachments: body.attachments }, overrides: body.overrides || {} });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message, code: e.code || 'EEMPTY' });
+      }
+      const run = chatRuns.runs.get(started.runId);
+      await run.done;
+      const chain = _chatRunMod.visibleMessages(store.getConversation(body.convId));
+      return sendJson(res, 200, {
+        ok: !run.error, runId: started.runId, rounds: run.round, usage: run.usage,
+        assistant: chain[chain.length - 1] || null,
+        error: run.error ? run.error.message : undefined,
+      });
+    }
+
     if (p === '/api/cpl/plugins' && method === 'GET') {
       const cat = cpl.catalog();
       return sendJson(res, 200, {

@@ -1623,6 +1623,7 @@ function createCpl(opts = {}) {
     loadInstalled, reloadAll, install, uninstall, setEnabled, registerBuiltin, registerBuiltinSync, registerVirtualPlugin,
     // 分发
     emit, emitEvent, on, off, registerHookFor, unregisterHookFor, callTool,
+    unmetRequires, dependentsOf,
     // 查询
     listPlugins, getPlugin, uiSnapshot, pushUi, pluginLog, logsFor, catalog,
     /** 当前生效的 python 解释器（含探测结果）；设置里改了路径会重新探测 */

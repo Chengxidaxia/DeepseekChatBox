@@ -196,6 +196,12 @@ function createStore({ dataDir, log = console.log }) {
   }
   let conversations = readJson(convsFile, []);
   if (!Array.isArray(conversations)) conversations = [];
+
+  /* 服务端有 run 在跑的会话：前端整份 PUT 时只许改元字段，messages 以服务端为准 */
+  const activeRuns = new Map();   // convId -> runId
+  let saveTimer = null;           // 增量写入的合并节流
+  /* 前端整份 PUT 时，run 中的会话只允许改这些字段 */
+  const META_ONLY = ['title', 'titleFinal', 'pinned', 'groupId', 'settings', 'createdAt'];
   let ui = readJson(uiFile, {});
   let groups = readJson(groupsFile, []);
   if (!Array.isArray(groups)) groups = [];
@@ -216,12 +222,16 @@ function createStore({ dataDir, log = console.log }) {
       if (!fs.existsSync(convsFile)) return;
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       fs.copyFileSync(convsFile, path.join(backupsDir, 'conversations-' + stamp + '.json'));
-      const files = fs.readdirSync(backupsDir).filter((f) => f.startsWith('conversations-')).sort();
-      while (files.length > 10) {
-        fs.unlinkSync(path.join(backupsDir, files.shift()));
-      }
+      trimBackups();
     } catch (e) {
       log('[store] 备份失败: ' + e.message);
+    }
+  }
+
+  function trimBackups(keep = 10) {
+    const files = fs.readdirSync(backupsDir).filter((f) => f.startsWith('conversations-')).sort();
+    while (files.length > keep) {
+      try { fs.unlinkSync(path.join(backupsDir, files.shift())); } catch { /* 已删 */ }
     }
   }
 
@@ -337,8 +347,16 @@ function createStore({ dataDir, log = console.log }) {
     upsertConversation(conv) {
       if (!conv || !conv.id) throw new Error('conversation.id 必填');
       const i = conversations.findIndex((c) => c.id === conv.id);
-      if (i >= 0) conversations[i] = conv;
-      else conversations.unshift(conv);
+      if (i >= 0) {
+        const cur = conversations[i];
+        // run 进行中：前端那份 messages 是旧的，只并元字段
+        if (activeRuns.has(conv.id)) {
+          for (const k of META_ONLY) if (k in conv) cur[k] = conv[k];
+          saveConversations();
+          return cur;
+        }
+        conversations[i] = conv;
+      } else conversations.unshift(conv);
       saveConversations();
       return conv;
     },
@@ -355,7 +373,27 @@ function createStore({ dataDir, log = console.log }) {
         const ids = new Set(conversations.map((c) => c.id));
         for (const c of list) if (c && c.id && !ids.has(c.id)) conversations.push(c);
       } else {
-        conversations = list.filter((c) => c && c.id);
+        const incoming = list.filter((c) => c && c.id);
+        if (activeRuns.size) {
+          // run 进行中：这些会话的 messages 必须以服务端为准，前端只贡献元字段；
+          // 服务端刚建好、前端还没拉到的会话也要留下，否则会被整份 PUT 抹掉。
+          const next = [];
+          for (const inc of incoming) {
+            const cur = conversations.find((c) => c.id === inc.id);
+            if (cur && activeRuns.has(inc.id)) {
+              for (const k of META_ONLY) if (k in inc) cur[k] = inc[k];
+              next.push(cur);
+            } else {
+              next.push(inc);
+            }
+          }
+          for (const cur of conversations) {
+            if (activeRuns.has(cur.id) && !next.some((c) => c.id === cur.id)) next.push(cur);
+          }
+          conversations = next;
+        } else {
+          conversations = incoming;
+        }
       }
       saveConversations();
       return conversations.length;
@@ -364,6 +402,113 @@ function createStore({ dataDir, log = console.log }) {
       conversations = [];
       saveConversations();
       return 0;
+    },
+
+    /* ------------------ 增量写入（服务端对话 run 专用） ------------------ */
+    /**
+     * 追加消息并建分支：等价前端 branches.appendBranch。
+     * msgs[0] 挂到 parentId 下，后面顺连成链；parentId 为空表示新的根。
+     */
+    appendMessages(convId, msgs, { parentId = null } = {}) {
+      const c = this.getConversation(convId);
+      if (!c) throw new Error('会话不存在：' + convId);
+      if (c.messages === undefined) c.messages = [];
+      // 去重：前端乐观插入过的消息会带着同一个 id 再来一次，不能插成两个节点
+      const seen = new Set(c.messages.map((m) => m.id));
+      const list = (Array.isArray(msgs) ? msgs : []).filter((m) => m && m.id && !seen.has(m.id));
+      if (!list.length) return c.messages.find((m) => m.id === (msgs && msgs[0] && msgs[0].id)) || null;
+      // 兼容没有分支字段的旧会话（同 normalizeConv）
+      if (c.rootMessageId === undefined) {
+        c.rootMessageId = c.messages[0]?.id ?? null;
+        c.messages.forEach((m, i) => {
+          if (m.parentId === undefined) m.parentId = c.messages[i - 1]?.id ?? null;
+          if (m.selectedChildId === undefined) m.selectedChildId = c.messages[i + 1]?.id;
+        });
+      }
+      if (parentId === null || parentId === undefined) {
+        if (!c.rootMessageId) c.rootMessageId = list[0].id;
+      } else {
+        const p = c.messages.find((m) => m.id === parentId);
+        if (p) p.selectedChildId = list[0].id;
+      }
+      list.forEach((m, i) => {
+        m.parentId = list[i - 1]?.id ?? parentId ?? null;
+        m.selectedChildId = list[i + 1]?.id;
+        c.messages.push(m);
+      });
+      c.updatedAt = Date.now();
+      this.writeSoon();
+      return list[list.length - 1];
+    },
+    patchMessage(convId, msgId, patch, { immediate = false } = {}) {
+      const c = this.getConversation(convId);
+      const m = c && (c.messages || []).find((x) => x.id === msgId);
+      if (!m) return null;
+      Object.assign(m, patch || {});
+      c.updatedAt = Date.now();
+      if (immediate) this.flushSave(); else this.writeSoon();
+      return m;
+    },
+    appendToolMessage(convId, { callId, name, content, ok, ms, parentId = null }) {
+      const msg = {
+        id: 't_' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
+        role: 'tool', tool_call_id: callId, name,
+        content: content ?? '', toolOk: ok !== false, toolMs: ms ?? 0, createdAt: Date.now(),
+      };
+      return this.appendMessages(convId, [msg], { parentId });
+    },
+    patchConversation(convId, patch, { immediate = false } = {}) {
+      const c = this.getConversation(convId);
+      if (!c) return null;
+      Object.assign(c, patch || {});
+      c.updatedAt = Date.now();
+      if (immediate) this.flushSave(); else this.writeSoon();
+      return c;
+    },
+    markRun(convId, runId) { activeRuns.set(convId, runId); return true; },
+    clearRun(convId) { return activeRuns.delete(convId); },
+    activeRunOf(convId) { return activeRuns.get(convId) || null; },
+
+    /** 合并写盘：流式期间不做逐 token 写，500ms 合并一次 */
+    writeSoon(ms = 500) {
+      if (saveTimer) return;
+      saveTimer = setTimeout(() => { saveTimer = null; saveConversations(); }, ms);
+      if (typeof saveTimer.unref === 'function') saveTimer.unref();
+    },
+    flushSave() {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      saveConversations();
+    },
+
+    /** 进程重启后清理「输出中」的残留消息，并补齐缺失的 tool 结果（否则下一轮请求 400） */
+    recoverOrphans() {
+      let fixed = 0;
+      for (const c of conversations) {
+        const msgs = c.messages || [];
+        const toolIds = new Set(msgs.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+        let touched = false;
+        for (const m of msgs) {
+          if (m.role !== 'assistant' || !m.streaming) continue;
+          m.streaming = false;
+          if (!m.content && !m.error) m.error = '服务中断，回答已中止';
+          for (const tc of m.toolCalls || []) {
+            if (!tc?.id || toolIds.has(tc.id)) continue;
+            const tail = msgs[msgs.length - 1];
+            msgs.push({
+              id: 't_' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
+              role: 'tool', tool_call_id: tc.id, name: tc.function?.name || '',
+              content: '已中止', toolOk: false, toolMs: 0, createdAt: Date.now(),
+              parentId: tail?.id ?? null,
+            });
+            toolIds.add(tc.id);
+          }
+          fixed++;
+          touched = true;
+        }
+        if (touched) c.updatedAt = Date.now();
+      }
+      if (fixed) saveConversations();
+      return { fixed };
     },
 
     /* ---------------------------- 附件 ---------------------------- */
@@ -375,6 +520,15 @@ function createStore({ dataDir, log = console.log }) {
       attIndex[id] = { id, file: stored, name: filename || stored, mime: mime || 'application/octet-stream', size: buffer.length, createdAt: Date.now() };
       writeAtomic(attIndexFile, attIndex);
       return { id, url: '/api/attachments/' + id, name: attIndex[id].name, size: buffer.length, mime: attIndex[id].mime };
+    },
+    listAttachments() {
+      return Object.values(attIndex)
+        .map((m) => ({ ...m }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    },
+    attachmentPath(id) {
+      const m = attIndex[id];
+      return m ? path.join(attachmentsDir, m.file) : null;
     },
     readAttachment(id) {
       const meta = attIndex[id];
@@ -390,6 +544,42 @@ function createStore({ dataDir, log = console.log }) {
       delete attIndex[id];
       writeAtomic(attIndexFile, attIndex);
       return true;
+    },
+
+    /* ---------------------------- 手动备份 ---------------------------- */
+    backupNow(note = '') {
+      fs.mkdirSync(backupsDir, { recursive: true });
+      if (!fs.existsSync(convsFile)) writeAtomic(convsFile, conversations);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const tag = String(note || '').replace(/[^\w-]/g, '').slice(0, 20);
+      const name = `conversations-${stamp}${tag ? '-' + tag : ''}.json`;
+      const file = path.join(backupsDir, name);
+      fs.copyFileSync(convsFile, file);
+      trimBackups();
+      return { file: name, size: fs.statSync(file).size, createdAt: Date.now() };
+    },
+    backupsDir() { return backupsDir; },
+    listBackups() {
+      try {
+        return fs.readdirSync(backupsDir)
+          .filter((f) => f.startsWith('conversations-') && f.endsWith('.json'))
+          .sort()
+          .reverse()
+          .map((f) => {
+            const st = fs.statSync(path.join(backupsDir, f));
+            return { file: f, size: st.size, createdAt: st.mtimeMs };
+          });
+      } catch { return []; }
+    },
+    restoreBackup(file, mode = 'replace') {
+      const name = path.basename(String(file || ''));
+      const full = path.join(backupsDir, name);
+      if (!name || !fs.existsSync(full)) throw new Error('备份不存在：' + name);
+      const data = JSON.parse(fs.readFileSync(full, 'utf8'));
+      if (!Array.isArray(data)) throw new Error('备份内容不是会话数组');
+      this.backupNow('prerestore');   // 恢复前先留一份当前状态
+      const n = this.replaceConversations(data, mode === 'merge' ? 'merge' : 'replace');
+      return { ok: true, conversations: n };
     },
 
     /* ---------------------------- 快照 / 导入 ---------------------------- */
