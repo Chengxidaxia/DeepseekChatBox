@@ -787,6 +787,8 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 - 先跑 `node scripts/check.mjs --fast`，语法/元数据不过就不出包。
 - 产出 `DeepSeekChatBox-portable.zip`（exe + 说明）与 `DeepSeekChatBox-green.zip`（源码 + 当前 `node.exe`）。
 - 同时挂到该次 run 的 artifact（保留 90 天）与覆盖式 `nightly` prerelease（固定下载链接）。
+- **同一个 commit 只构建一次**：上次构建的 sha 记在 `nightly-meta.json` 里，源码没变就直接跳过；
+  手动 `workflow_dispatch` 勾 `force` 可强制重跑。
 - `nightly` 永远标记 prerelease，不占 latest；正式版仍由 `release.py` 打版本 tag。
 
 ---

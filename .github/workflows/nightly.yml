@@ -2,12 +2,20 @@ name: Nightly
 
 # 每夜构建：产物同时进 Actions artifact（保留 90 天）与覆盖式 nightly prerelease（固定下载链接）。
 # 只用于测试，不要当正式版。正式版仍由 release.py 打 tag 发布。
+#
+# 同一个 commit 只构建一次：上次构建的 sha 记在 nightly 资产的 nightly-meta.json 里，
+# 源码没变就直接跳过（手动触发可勾 force 强制重跑）。
 
 on:
   schedule:
     # UTC 19:00 = 北京 03:00，避开白天推送
     - cron: '0 19 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: 即使源码没变也强制重新构建
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -24,21 +32,46 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check whether source changed
+        id: changed
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $force = "${{ inputs.force }}" -eq "true"
+          $prev = $null
+          gh release download nightly -p nightly-meta.json -D . --clobber 2>$null
+          if (Test-Path nightly-meta.json) {
+            try { $prev = (Get-Content nightly-meta.json -Raw | ConvertFrom-Json).sha } catch {}
+          }
+          if (-not $force -and $prev -and $prev -eq $env:GITHUB_SHA) {
+            Write-Host "源码未变（$prev），本次跳过构建"
+            "skip=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "上次 $prev -> 本次 $env:GITHUB_SHA，需要构建"
+            "skip=false" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Setup Node
+        if: steps.changed.outputs.skip != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
       - name: Install build deps
+        if: steps.changed.outputs.skip != 'true'
         run: npm install --no-audit --no-fund
 
       - name: Fast check (syntax / metadata / version)
+        if: steps.changed.outputs.skip != 'true'
         run: node scripts/check.mjs --fast
 
       - name: Build portable exe
+        if: steps.changed.outputs.skip != 'true'
         run: node portable/build.mjs
 
       - name: Pack artifacts
+        if: steps.changed.outputs.skip != 'true'
         shell: pwsh
         run: |
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
@@ -63,6 +96,7 @@ jobs:
           }
 
       - name: Upload artifact
+        if: steps.changed.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: DeepSeekChatBox-nightly-${{ github.run_number }}
@@ -73,6 +107,7 @@ jobs:
           if-no-files-found: error
 
       - name: Update nightly prerelease
+        if: steps.changed.outputs.skip != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -86,6 +121,7 @@ jobs:
           - 时间：$stamp UTC
           - 提交：$env:GITHUB_SHA
 
+          同一个提交只构建一次；源码没变时本 workflow 会直接跳过。
           需要正式版请到 Releases 里取带版本号的 release。
           "@
           gh release view nightly 2>$null | Out-Null
@@ -94,4 +130,11 @@ jobs:
           } else {
             gh release edit nightly --title "Nightly (自动构建)" --notes $body
           }
-          gh release upload nightly DeepSeekChatBox-portable.zip DeepSeekChatBox-green.zip --clobber
+          # 记录本次构建的提交，供下次比对
+          @{ sha = $env:GITHUB_SHA; at = "$stamp UTC"; run = $env:GITHUB_RUN_NUMBER } |
+            ConvertTo-Json -Compress | Set-Content nightly-meta.json -Encoding utf8
+          gh release upload nightly DeepSeekChatBox-portable.zip DeepSeekChatBox-green.zip nightly-meta.json --clobber
+
+      - name: Skipped summary
+        if: steps.changed.outputs.skip == 'true'
+        run: echo "源码未变，本次不构建（要强制重跑就用 workflow_dispatch 勾 force）"
