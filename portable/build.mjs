@@ -121,12 +121,23 @@ bundle = bundle.replace('/*__TOKENIZER__*/', () =>
 // 版本号注入：SEA 里没有磁盘上的 package.json，版本只能打包时内联进来。
 // 源码里的占位符 __PKG_VERSION__ 在这里换成 package.json 的真实版本，避免两处写死。
 // 注意不能把占位符写成 __DS_CB_VERSION__：那是 globalThis 上的运行时变量名，会被一起替换掉。
-const pkgVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+const pkgJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const pkgVersion = pkgJson.version;
 if (!pkgVersion) throw new Error('package.json 没有 version 字段');
 if (!bundle.includes('__PKG_VERSION__')) throw new Error('sea-main.cjs 缺少版本占位符 __PKG_VERSION__');
 bundle = bundle.replace(/__PKG_VERSION__/g, () => pkgVersion);
+/* 唯一版本号：与 scripts/gen-unique-version.mjs 同源（package.json 的 uniqueVersion），
+ * 缺失时按 version 现算，避免 sea-main 里留占位符导致插件 uniqueVersion 异常。 */
+const pkgUniqueVersion = String(pkgJson.uniqueVersion || (() => {
+  const m = String(pkgVersion).match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return '1';
+  return String(Number(m[1]) * 1e9 + Number(m[2]) * 1e6 + Number(m[3]) * 1e3);
+})());
+if (!bundle.includes('__PKG_UNIQUE_VERSION__')) throw new Error('sea-main.cjs 缺少版本占位符 __PKG_UNIQUE_VERSION__');
+bundle = bundle.replace(/__PKG_UNIQUE_VERSION__/g, () => pkgUniqueVersion);
 fs.writeFileSync(bundlePath, bundle);
 console.log(`version: ${pkgVersion} (injected from package.json)`);
+console.log(`uniqueVersion: ${pkgUniqueVersion}`);
 console.log(`bundle: ${(fs.statSync(bundlePath).size / 1024).toFixed(0)} KB (store-core + cpl + tools-core + lan-core + tokenizer + 6.4MB 词表已内联)`);
 
 // 3) sea-config

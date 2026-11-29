@@ -28,6 +28,12 @@ let VERSION = '__PKG_VERSION__';
 if (!/^\d+\.\d+\.\d+/.test(VERSION)) {
   try { VERSION = require('../package.json').version; } catch { VERSION = '0.0.0'; }
 }
+/* 唯一版本号同样由 build.mjs 从 package.json 注入（规则见 scripts/gen-unique-version.mjs）；
+ * 直接跑源码时退回 package.json，读不到就留空，交给 cpl 按 VERSION 派生。 */
+let UNIQUE_VERSION = '__PKG_UNIQUE_VERSION__';
+if (!/^\d+$/.test(UNIQUE_VERSION)) {
+  try { UNIQUE_VERSION = String(require('../package.json').uniqueVersion || ''); } catch { UNIQUE_VERSION = ''; }
+}
 globalThis.__DS_CB_VERSION__ = VERSION;   // 供内联的 tools-core / cpl 取用
 const UPSTREAM = 'https://api.deepseek.com';
 const ENV_KEY = process.env.DEEPSEEK_API_KEY || '';
@@ -180,6 +186,7 @@ function lanAddresses(limit = 2) {
 const cpl = _createCpl({
   dataDir: DATA_DIR,
   version: VERSION,
+  uniqueVersion: UNIQUE_VERSION,
   mode: 'local',
   log: (...a) => console.log('[cpl]', ...a),
   host: {
