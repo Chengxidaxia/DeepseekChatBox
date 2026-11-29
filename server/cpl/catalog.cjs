@@ -262,6 +262,11 @@ const API_SPECS = [
   ['hooks.list', 'hook 清单', ['hookId?']],
   ['hooks.emit', '主动触发 hook', ['hookId', 'ctx']],
 
+  /* 插件 API（供别的插件跨命名空间调用） */
+  ['apis.register', '注册插件 API', ['spec']],
+  ['apis.unregister', '注销插件 API', ['id']],
+  ['apis.list', '插件 API 清单', ['ns?']],
+
   /* 事件总线 */
   ['events.on', '订阅自定义事件', ['name', 'fn']],
   ['events.once', '订阅一次', ['name', 'fn']],

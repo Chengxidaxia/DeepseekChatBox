@@ -258,6 +258,35 @@ function createApiBridge({ cpl, plugin }) {
       async emit(hookId, ctx) { return cpl.emit(hookId, ctx || {}, { from: ns }); },
     },
 
+    /* -------------------------------- apis -------------------------------- */
+    /* 插件自己的 API：别的插件写 'myplug:check' 或 'myplug@>=1.0.0:check' 调 */
+    apis: {
+      register(spec) {
+        if (!spec || !spec.id) throw new Error('apis.register 需要 id');
+        return cpl.registry.registerApi({
+          ns,
+          id: String(spec.id),
+          fn: typeof spec.fn === 'function' ? spec.fn : (async () => null),
+          plugin: ns,
+          description: spec.description || '',
+          version: plugin.meta.version,
+          uniqueVersion: plugin.meta.uniqueVersion,
+        });
+      },
+      unregister(id) {
+        const full = String(id || '').includes(':') ? String(id) : `${ns}:${id}`;
+        const had = cpl.registry.apis.has(full);
+        cpl.registry.apis.delete(full);
+        return had;
+      },
+      list(only) {
+        const target = only ? String(only) : ns;
+        return [...cpl.registry.apis.values()]
+          .filter((a) => a.ns === target)
+          .map((a) => ({ id: a.id, fullId: a.fullId, description: a.description, version: a.version, uniqueVersion: a.uniqueVersion }));
+      },
+    },
+
     /* -------------------------------- events ------------------------------ */
     events: {
       on(name, fn) { cpl.on(`${ns}:${name}`, fn); return () => cpl.off(`${ns}:${name}`, fn); },

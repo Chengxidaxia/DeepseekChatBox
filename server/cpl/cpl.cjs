@@ -25,6 +25,7 @@ const { Registry } = require('./registry.cjs');
 const { parsePackage } = require('./package.cjs');
 const { readZip, toFileMap } = require('./zip.cjs');
 const { createApiBridge } = require('./api.cjs');
+const { PyWorker, probePython, ensureRuntime } = require('./pyruntime.cjs');
 const { HOOK_MAP, API_MAP, HOOK_SPECS, API_SPECS, JSON_HOOKS, JSON_APIS } = require('./catalog.cjs');
 const { parseId, tryParseId, tryParseRef, matchVersion, RESERVED_NS } = require('./ids.cjs');
 
@@ -107,6 +108,8 @@ function resolveArgs(args, ctx) {
  *   mode?: 'local'|'cloud',
  *   allowScripts?: boolean,
  *   scopeKey?: string,
+ *   getPythonPath?: Function,   // () => string，从设置里读 Python 解释器路径（可热改）
+ *   pythonPath?: string,        // 固定路径（getPythonPath 缺失时用）
  * }} opts
  */
 function createCpl(opts = {}) {
@@ -415,14 +418,171 @@ function createCpl(opts = {}) {
 
   /* ---------------------------- 插件加载：py ---------------------------- */
 
+  const pyWorkers = new Map();   // ns -> PyWorker（长驻子进程）
+  /** 脚本里出现 `import cdcp` / `from cdcp import …` 就走 cdcp 双向协议，否则按一次性脚本处理 */
+  const CDCP_IMPORT_RE = /(^|\n)[ \t]*(?:import[ \t]+cdcp\b|from[ \t]+cdcp(?:\.|[ \t]+import))/;
+
+  function configuredPython() {
+    try {
+      if (typeof opts.getPythonPath === 'function') return String(opts.getPythonPath() || '').trim();
+    } catch { /* 设置读失败当作没配 */ }
+    return String(opts.pythonPath || '').trim();
+  }
+
+  let pyProbe = null;
+  /**
+   * 探测并缓存解释器。配置变了或缓存超过 60s 会重新探测：
+   * 用户在设置里改了路径，不用重启服务就该生效。
+   */
+  function findPython(force = false) {
+    const conf = configuredPython();
+    const now = Date.now();
+    if (!force && pyProbe && pyProbe.confirmed === conf && now - pyProbe.at < 60000) return pyProbe.info;
+    const info = probePython(conf);
+    const fp = info.ok ? info.path : 'ERR:' + (info.error || '');
+    const changed = !pyProbe || pyProbe.fp !== fp;
+    pyProbe = { at: now, confirmed: conf, info, fp };
+    if (changed) {
+      if (info.ok) logLine('info', 'python', [`解释器 ${info.path}（${info.version}）· ${conf ? '来自设置' : '自动探测'}`]);
+      else logLine('warn', 'python', [`不可用：${info.error}${conf ? `（设置的路径：${conf}）` : ''}`]);
+    }
+    return info;
+  }
+
+  function bridgeValue(rt, dotted) {
+    return String(dotted).split('.').reduce((o, k) => (o == null ? undefined : o[k]), rt.api);
+  }
+
+  /** 插件 API 的返回值可能含函数/循环引用，py 侧只认 JSON，这里先过一遍 */
+  function jsonSafe(v) {
+    if (v === undefined) return null;
+    try { return JSON.parse(JSON.stringify(v)); } catch { return null; }
+  }
+
+  /** py → 宿主：按 rd 走 rt.api，权限仍由 api.cjs 校验 */
+  async function bridgeCall(rt, method, args) {
+    const a = Array.isArray(args) ? args : [];
+    const m = String(method || '');
+    if (m === '__get') return jsonSafe(bridgeValue(rt, String(a[0] || '')));
+    if (m === '__require') {
+      const parsed = tryParseId(String(a[0] || ''), { selfNs: rt.meta.ns });
+      return Boolean(parsed) && matchVersion(parsed, rt.meta);
+    }
+    const fn = bridgeValue(rt, m);
+    if (typeof fn !== 'function') throw new Error(`未知 API：${m}（用 cpl.catalog() 查可用列表）`);
+    return jsonSafe(await fn(...a));
+  }
+
+  function asToolResult(r) {
+    if (r && typeof r === 'object' && 'ok' in r) return r;
+    if (r && typeof r === 'object') return { ok: true, text: JSON.stringify(r), data: r };
+    return { ok: true, text: String(r ?? '') };
+  }
+
   async function runPyScripts(rt) {
     const { scripts, meta } = rt;
     const py = scripts.filter((s) => s.lang === 'py');
     if (!py.length) return;
-    const pyBin = findPython();
-    if (!pyBin) throw new Error('找不到 python，无法加载 py 插件');
 
-    for (const s of py) {
+    const cdcpScripts = py.filter((s) => CDCP_IMPORT_RE.test(String(s.code || '')));
+    const legacy = py.filter((s) => !CDCP_IMPORT_RE.test(String(s.code || '')));
+    if (legacy.length) await runPyScriptsLegacy(rt, legacy);
+    if (!cdcpScripts.length) return;
+
+    const info = findPython();
+    if (!info.ok) {
+      throw new Error(`找不到可用的 python：${info.error || '未配置'}（在「设置 → 通用 → Python 解释器」里指定路径）`);
+    }
+
+    const worker = new PyWorker({
+      bin: info.path || info.bin,
+      dataDir,
+      pluginDir: rt.dir,
+      scripts: cdcpScripts.map((s) => s.path),
+      meta,
+      callBridge: (m, a) => bridgeCall(rt, m, a),
+      log: (level, text) => logLine(level, meta.ns, [text]),
+    });
+    worker.start();
+
+    let ready;
+    try {
+      ready = await worker.ready;
+    } catch (e) {
+      worker.kill();
+      logLine('error', meta.ns, [e.message]);
+      throw new Error(`python 插件初始化失败：${String(e.message).split('\n')[0]}`);
+    }
+    pyWorkers.set(meta.ns, worker);
+
+    for (const spec of ready.hooks || []) {
+      if (!spec || !spec.hook) continue;
+      const hookId = spec.id || spec.hook;
+      const r = registry.registerHook({
+        ns: meta.ns, id: hookId, hook: spec.hook, plugin: meta.ns,
+        before: spec.before, after: spec.after,
+        handler: async (ctx) => {
+          const res = await worker.request('hook', {
+            name: hookId, hook: spec.hook, ctx: safeCtx(ctx),
+          }, DEFAULT_HOOK_TIMEOUT);
+          return res && typeof res === 'object' ? res : null;
+        },
+      });
+      if (!r || r.ok === false) logLine('warn', meta.ns, [`hook ${hookId} 注册失败：${r && r.reason}`]);
+    }
+
+    for (const t of ready.tools || []) {
+      if (!t || !t.name) continue;
+      const r = registry.registerTool({
+        ns: meta.ns, id: t.name,
+        def: {
+          type: 'function',
+          function: {
+            name: t.name,
+            description: t.description || '',
+            parameters: t.parameters || { type: 'object', properties: {}, additionalProperties: false },
+          },
+        },
+        handler: async (args) => asToolResult(await worker.request('tool', { name: t.name, args: args || {} })),
+        plugin: meta.ns,
+        version: meta.version,
+        uniqueVersion: meta.uniqueVersion,
+      });
+      if (!r || r.ok === false) logLine('warn', meta.ns, [`工具 ${t.name} 注册失败：${r && r.reason}`]);
+    }
+
+    for (const a of ready.apis || []) {
+      if (!a || !a.id) continue;
+      registry.registerApi({
+        ns: meta.ns, id: a.id, plugin: meta.ns,
+        description: a.description || '',
+        version: meta.version, uniqueVersion: meta.uniqueVersion,
+        fn: async (...args) => worker.request('api', { name: a.id, args }),
+      });
+    }
+
+    for (const u of ready.ui || []) {
+      if (!u || !u.slot) continue;
+      pushUi({ ...u, plugin: meta.ns });
+    }
+
+    logLine('info', meta.ns, [
+      `python 插件已就绪（${ready.hooks?.length || 0} hook / ${ready.tools?.length || 0} 工具`
+      + `${ready.apis?.length ? ` / ${ready.apis.length} API` : ''}）· ${info.version}`,
+    ]);
+  }
+
+  /** 老式 py 脚本：每次调用 spawn 一次，脚本自己读 stdin 一个 JSON、吐一个 JSON。 */
+  async function runPyScriptsLegacy(rt, scripts) {
+    const { meta } = rt;
+    const info = findPython();
+    if (!info.ok) {
+      throw new Error(`找不到可用的 python：${info.error || '未配置'}（在「设置 → 通用 → Python 解释器」里指定路径）`);
+    }
+    const pyBin = info.path || info.bin;
+    ensureRuntime(dataDir, (m) => logLine('info', 'python', [m]));
+
+    for (const s of scripts) {
       const scriptPath = path.join(rt.dir, s.path);
       const payload = JSON.stringify({
         plugin: { id: meta.ns, name: meta.name, uniqueVersion: meta.uniqueVersion },
@@ -452,7 +612,6 @@ function createCpl(opts = {}) {
           });
         }
       }
-      // init 阶段声明要注册的工具
       if (Array.isArray(out.tools)) {
         for (const t of out.tools) {
           if (!t || !t.name) continue;
@@ -477,22 +636,6 @@ function createCpl(opts = {}) {
   function safeCtx(ctx) {
     try { return JSON.parse(JSON.stringify(ctx, (k, v) => (typeof v === 'function' ? undefined : v))); }
     catch { return {}; }
-  }
-
-  let pyPathCache = null;
-  function findPython() {
-    if (pyPathCache !== null) return pyPathCache;
-    const cands = process.platform === 'win32'
-      ? ['python', 'python3', 'py']
-      : ['python3', 'python'];
-    for (const c of cands) {
-      try {
-        const r = require('child_process').spawnSync(c, ['--version'], { timeout: 3000, windowsHide: true });
-        if (r.status === 0) { pyPathCache = c; return c; }
-      } catch {}
-    }
-    pyPathCache = null;
-    return null;
   }
 
   function runPythonOnce(bin, scriptPath, payload, cwd) {
@@ -679,6 +822,12 @@ function createCpl(opts = {}) {
 
   function unloadPlugin(rt, opt = {}) {
     const { meta } = rt;
+    // python 子进程必须显式收掉：否则重载一次就多一个常驻进程
+    const w = pyWorkers.get(meta.ns);
+    if (w) {
+      try { w.kill(); } catch { /* ignore */ }
+      pyWorkers.delete(meta.ns);
+    }
     registry.unregisterByPlugin(meta.ns);
     for (let i = uiExt.length - 1; i >= 0; i--) if (uiExt[i].plugin === meta.ns) uiExt.splice(i, 1);
     // keepEnabled：级联停止（前置被禁用）时用，用户并没想关掉这个插件，
@@ -689,6 +838,9 @@ function createCpl(opts = {}) {
   }
 
   async function reloadAll() {
+    // 重载前先回收所有 python 子进程，避免每次重载多一个常驻进程
+    for (const [, w] of pyWorkers) { try { w.kill(); } catch { /* ignore */ } }
+    pyWorkers.clear();
     // 清空用户插件注册（保留 builtin）
     for (const [k, t] of [...registry.tools]) if (!t.builtin) registry.tools.delete(k);
     for (const [k, list] of [...registry.hooks]) {
@@ -1139,6 +1291,11 @@ function createCpl(opts = {}) {
     emit, emitEvent, on, off, registerHookFor, unregisterHookFor, callTool,
     // 查询
     listPlugins, getPlugin, uiSnapshot, pushUi, pluginLog, logsFor, catalog,
+    /** 当前生效的 python 解释器（含探测结果）；设置里改了路径会重新探测 */
+    pythonStatus: () => {
+      const info = findPython(true);
+      return { ...info, configured: configuredPython(), workers: [...pyWorkers.keys()] };
+    },
     // 内部缓存访问（api.cjs 用）
     _kvCacheFor, _cfgCacheFor,
     get logs() { return logs.slice(); },
