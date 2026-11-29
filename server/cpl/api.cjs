@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 const { tryParseId } = require('./ids.cjs');
 const { TOOL_NAME_SEP } = require('./registry.cjs');
 const { HOOK_SPECS, API_SPECS } = require('./catalog.cjs');
@@ -139,6 +140,35 @@ function createApiBridge({ cpl, plugin }) {
         return true;
       },
       count(convId) { return (findConv(convId)?.messages || []).length; },
+      last(convId, role) {
+        if (role === undefined && typeof convId === 'string' && ['user', 'assistant', 'system', 'tool'].includes(convId)) {
+          role = convId; convId = undefined;
+        }
+        const list = findConv(convId)?.messages || [];
+        for (let i = list.length - 1; i >= 0; i--) if (!role || list[i].role === role) return list[i];
+        return null;
+      },
+      search(convId, keyword, opts = {}) {
+        // 两种调用：(convId, keyword) 或 (keyword, opts)
+        if (typeof convId === 'string' && keyword !== undefined && typeof keyword === 'object') {
+          opts = keyword; keyword = convId; convId = undefined;
+        }
+        const kw = String(keyword ?? '').trim();
+        if (!kw) return [];
+        const limit = Math.max(1, Math.min(200, Number(opts.limit) || 20));
+        const hit = [];
+        for (const c of hostConvs()) {
+          if (convId && c.id !== convId) continue;
+          for (const m of c.messages || []) {
+            const text = String(m.content || '');
+            const i = text.toLowerCase().indexOf(kw.toLowerCase());
+            if (i === -1) continue;
+            hit.push({ convId: c.id, convTitle: c.title, msgId: m.id, role: m.role, index: i, snippet: text.slice(Math.max(0, i - 40), i + kw.length + 40) });
+            if (hit.length >= limit) return hit;
+          }
+        }
+        return hit;
+      },
     },
 
     /* -------------------------------- convs ------------------------------- */
@@ -154,6 +184,10 @@ function createApiBridge({ cpl, plugin }) {
       move(id, groupId) { return Boolean(cpl.host.moveConv?.(id, groupId)); },
       export(id) { return cpl.host.exportConv?.(id) ?? null; },
       import(payload) { return cpl.host.importConv?.(payload) ?? null; },
+      count(groupId) {
+        const all = hostConvs();
+        return groupId === undefined ? all.length : all.filter((c) => c.groupId === groupId).length;
+      },
     },
 
     /* -------------------------------- groups ------------------------------ */
@@ -248,6 +282,16 @@ function createApiBridge({ cpl, plugin }) {
         kvCache.set(String(key), n);
         return n;
       },
+      has(key) { return kvCache.has(String(key)); },
+      mget(keys) {
+        const out = {};
+        for (const k of Array.isArray(keys) ? keys : []) out[k] = kvCache.get(String(k)) ?? null;
+        return out;
+      },
+      mset(obj) {
+        for (const [k, v] of Object.entries(obj || {})) kvCache.set(String(k), v);
+        return Object.keys(obj || {}).length;
+      },
     },
 
     /* -------------------------------- config ------------------------------ */
@@ -256,7 +300,45 @@ function createApiBridge({ cpl, plugin }) {
       set(key, value) { cfgCache.set(String(key), value); return true; },
       all() { return Object.fromEntries(cfgCache); },
       schema() { return plugin.meta.config || null; },
+      has(key) { return cfgCache.has(String(key)); },
+      reset(key) {
+        const schema = plugin.meta.config || {};
+        const defOf = (k) => (schema[k] && typeof schema[k] === 'object' ? schema[k].default : undefined);
+        if (key === undefined) {
+          let n = 0;
+          for (const k of Object.keys(schema)) {
+            const d = defOf(k);
+            if (d === undefined) cfgCache.delete(k); else { cfgCache.set(k, d); n++; }
+          }
+          return n;
+        }
+        const d = defOf(String(key));
+        if (d === undefined) { cfgCache.delete(String(key)); return true; }
+        cfgCache.set(String(key), d);
+        return true;
+      },
     },
+
+    /* -------------------------------- cache ------------------------------- */
+    cache: (() => {
+      // 进程内 TTL 缓存：按插件隔离，不落盘，重启即失效
+      const mem = new Map();   // key -> { v, exp }
+      const alive = (e) => e && (e.exp === 0 || e.exp > Date.now());
+      return {
+        get(key, fallback = null) {
+          const e = mem.get(String(key));
+          if (!alive(e)) { if (e) mem.delete(String(key)); return fallback; }
+          return e.v;
+        },
+        set(key, value, ttl = 0) {
+          const ms = Math.max(0, Number(ttl) || 0);
+          mem.set(String(key), { v: value, exp: ms ? Date.now() + ms : 0 });
+          return true;
+        },
+        delete(key) { return mem.delete(String(key)); },
+        clear() { const n = mem.size; mem.clear(); return n; },
+      };
+    })(),
 
     /* --------------------------------- net -------------------------------- */
     net: {
@@ -302,6 +384,11 @@ function createApiBridge({ cpl, plugin }) {
         if (buf.length > max) throw new Error(`下载超过 ${fmtBytes(max)}`);
         return buf;
       },
+      async json(url, opts = {}) {
+        const r = await bridge.net.fetch(url, opts);
+        if (!r.ok) throw new Error(`HTTP ${r.status}：${String(r.text).slice(0, 200)}`);
+        try { return JSON.parse(r.text); } catch (e) { throw new Error('响应不是合法 JSON：' + e.message); }
+      },
     },
 
     /* ---------------------------------- fs -------------------------------- */
@@ -332,6 +419,26 @@ function createApiBridge({ cpl, plugin }) {
         return true;
       },
       mkdir(relDir) { need('fs'); fs.mkdirSync(safeRel(relDir), { recursive: true }); return true; },
+      stat(relPath) {
+        const p = safeRel(relPath);
+        if (!fs.existsSync(p)) return null;
+        const st = fs.statSync(p);
+        return { name: path.basename(p), dir: st.isDirectory(), size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs };
+      },
+      append(relPath, data) {
+        need('fs');
+        const p = safeRel(relPath);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.appendFileSync(p, Buffer.isBuffer(data) ? data : String(data));
+        return true;
+      },
+      copy(from, to) {
+        need('fs');
+        const a = safeRel(from), b = safeRel(to);
+        fs.mkdirSync(path.dirname(b), { recursive: true });
+        fs.copyFileSync(a, b);
+        return true;
+      },
     },
 
     /* ---------------------------------- ui -------------------------------- */
@@ -408,6 +515,52 @@ function createApiBridge({ cpl, plugin }) {
         return out;
       },
       template(tpl, vars) { return bridge.util.format(tpl, vars); },
+      stripTags(html) {
+        return String(html ?? '')
+          .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/g, ' ')
+          .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+          .replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+      },
+      escapeHtml(text) {
+        return String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      },
+      hmac(text, key, alg = 'sha256') {
+        const a = String(alg).toLowerCase();
+        if (!['md5', 'sha1', 'sha256', 'sha512'].includes(a)) throw new Error(`不支持的 HMAC 算法：${alg}`);
+        return crypto.createHmac(a, String(key ?? '')).update(String(text ?? '')).digest('hex');
+      },
+      parseBytes(text) {
+        const m = String(text ?? '').trim().match(/^([\d.]+)\s*(b|kb|k|mb|m|gb|g|tb|t)?$/i);
+        if (!m) throw new Error(`无法解析容量：${text}`);
+        const unit = (m[2] || 'b').toLowerCase()[0];
+        const mul = { b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3, t: 1024 ** 4 }[unit] || 1;
+        return Math.round(Number(m[1]) * mul);
+      },
+      mask(text, keep = 4) {
+        const s = String(text ?? '');
+        const n = Math.max(0, Number(keep) || 0);
+        if (s.length <= n * 2) return '*'.repeat(s.length);
+        return s.slice(0, n) + '*'.repeat(s.length - n * 2) + s.slice(-n);
+      },
+      get(obj, dotted, fallback = null) {
+        const parts = String(dotted ?? '').split('.').filter(Boolean);
+        let cur = obj;
+        for (const p of parts) { if (cur === null || cur === undefined) return fallback; cur = cur[p]; }
+        return cur === undefined ? fallback : cur;
+      },
+      set(obj, dotted, value) {
+        const parts = String(dotted ?? '').split('.').filter(Boolean);
+        if (!parts.length) return obj;
+        let cur = obj;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (cur[parts[i]] === null || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+          cur = cur[parts[i]];
+        }
+        cur[parts[parts.length - 1]] = value;
+        return obj;
+      },
     },
 
     /* ----------------------------------- ai ------------------------------- */
@@ -432,6 +585,15 @@ function createApiBridge({ cpl, plugin }) {
       },
       systemPrompt() { return cpl.host.getSystemPrompt?.() || ''; },
       messages(convId) { return bridge.messages.list(convId); },
+      estimate(messages) {
+        const list = Array.isArray(messages) ? messages : [messages];
+        let total = 0;
+        for (const m of list) {
+          const text = typeof m === 'string' ? m : (m && m.content) || '';
+          total += bridge.ctx.countTokens(text);
+        }
+        return total;
+      },
     },
 
     /* -------------------------------- plugin ------------------------------ */
@@ -441,6 +603,16 @@ function createApiBridge({ cpl, plugin }) {
       version() { return plugin.meta.uniqueVersion; },
       dataDir() { return dataDir; },
       config() { return bridge.config.all(); },
+      pkg() {
+        return {
+          id: plugin.meta.ns, name: plugin.meta.name, version: plugin.meta.version,
+          uniqueVersion: plugin.meta.uniqueVersion, author: plugin.meta.author || '',
+          description: plugin.meta.description || '', permissions: plugin.meta.permissions || [],
+          requires: plugin.meta.requires || [], loadAfter: plugin.meta.loadAfter || [],
+          loadBefore: plugin.meta.loadBefore || [], installedAt: plugin.meta.installedAt || null,
+          builtin: Boolean(plugin.meta.builtin), dir: dataDir,
+        };
+      },
     },
 
     /* ---------------------------------- cpl ------------------------------- */
@@ -450,6 +622,9 @@ function createApiBridge({ cpl, plugin }) {
       emit(hookId, ctx) { return cpl.emit(hookId, ctx || {}, { from: ns }); },
       hooks() { return HOOK_INDEX; },
       apis() { return API_INDEX; },
+      hooksFor(hookId) {
+        return (cpl.registry.hooks.get(String(hookId)) || []).map((h) => h.fullId);
+      },
     },
 
     /* --------------------------------- store ------------------------------ */
@@ -474,6 +649,7 @@ function createApiBridge({ cpl, plugin }) {
       },
       node() { return process.version; },
       isWindows() { return process.platform === 'win32'; },
+      tmpDir() { return os.tmpdir(); },
     },
   };
 

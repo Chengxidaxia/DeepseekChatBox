@@ -224,6 +224,8 @@ const API_SPECS = [
   ['messages.remove', '删除消息', ['convId?', 'msgId']],
   ['messages.clear', '清空会话消息', ['convId?']],
   ['messages.count', '消息条数', ['convId?']],
+  ['messages.last', '取最后一条消息', ['convId?', 'role?']],
+  ['messages.search', '按关键词检索消息', ['convId?', 'keyword', 'opts?']],
 
   /* 会话 */
   ['convs.list', '会话列表', []],
@@ -237,6 +239,7 @@ const API_SPECS = [
   ['convs.move', '移动到分组', ['id', 'groupId']],
   ['convs.export', '导出会话', ['id?']],
   ['convs.import', '导入会话', ['payload']],
+  ['convs.count', '会话数量（可按分组）', ['groupId?']],
 
   /* 分组 */
   ['groups.list', '分组列表', []],
@@ -272,12 +275,23 @@ const API_SPECS = [
   ['kv.keys', '列出键', ['prefix?']],
   ['kv.clear', '清空命名空间', []],
   ['kv.incr', '自增计数', ['key', 'delta?']],
+  ['kv.has', '判断键存在', ['key']],
+  ['kv.mget', '批量读键', ['keys']],
+  ['kv.mset', '批量写键', ['obj']],
 
   /* 配置 */
   ['config.get', '读插件配置项', ['key', 'fallback?']],
   ['config.set', '写插件配置项', ['key', 'value']],
   ['config.all', '全部配置', []],
   ['config.schema', '配置 schema', []],
+  ['config.has', '判断配置项存在', ['key']],
+  ['config.reset', '恢复默认配置', ['key?']],
+
+  /* 缓存（进程内，带 TTL） */
+  ['cache.get', '读缓存', ['key', 'fallback?']],
+  ['cache.set', '写缓存（可带 ttl 毫秒）', ['key', 'value', 'ttl?']],
+  ['cache.delete', '删缓存', ['key']],
+  ['cache.clear', '清空缓存', []],
 
   /* 网络 */
   ['net.fetch', '发起 HTTP 请求', ['url', 'opts?']],
@@ -285,6 +299,7 @@ const API_SPECS = [
   ['net.post', 'POST 请求', ['url', 'body', 'opts?']],
   ['net.head', 'HEAD 探测', ['url']],
   ['net.download', '下载为 Buffer', ['url', 'opts?']],
+  ['net.json', 'GET 并解析 JSON', ['url', 'opts?']],
 
   /* 文件（限插件目录） */
   ['fs.read', '读插件目录文件', ['relPath', 'encoding?']],
@@ -293,6 +308,9 @@ const API_SPECS = [
   ['fs.list', '列目录', ['relDir?']],
   ['fs.remove', '删文件', ['relPath']],
   ['fs.mkdir', '建目录', ['relDir']],
+  ['fs.stat', '文件信息', ['relPath']],
+  ['fs.append', '追加写文件', ['relPath', 'data']],
+  ['fs.copy', '复制文件', ['from', 'to']],
 
   /* UI（声明式） */
   ['ui.toast', '轻提示', ['text', 'level?']],
@@ -333,6 +351,13 @@ const API_SPECS = [
   ['util.truncate', '截断文本', ['text', 'max', 'tail?']],
   ['util.deepMerge', '深合并', ['a', 'b']],
   ['util.template', '简单模板渲染', ['tpl', 'vars']],
+  ['util.stripTags', 'HTML 转纯文本', ['html']],
+  ['util.escapeHtml', 'HTML 转义', ['text']],
+  ['util.hmac', 'HMAC 签名', ['text', 'key', 'alg?']],
+  ['util.parseBytes', '解析 “1.5MB” 为字节数', ['text']],
+  ['util.mask', '敏感文本掩码', ['text', 'keep?']],
+  ['util.get', '按点路径取值', ['obj', 'path', 'fallback?']],
+  ['util.set', '按点路径赋值', ['obj', 'path', 'value']],
 
   /* AI */
   ['ai.complete', '一次补全', ['prompt', 'opts?']],
@@ -345,6 +370,7 @@ const API_SPECS = [
   ['ctx.truncate', '按 token 截断', ['text', 'maxTokens']],
   ['ctx.systemPrompt', '读取系统提示词', []],
   ['ctx.messages', '当前上下文消息', ['convId?']],
+  ['ctx.estimate', '估算一组消息的 token', ['messages']],
 
   /* 插件自身 */
   ['plugin.info', '当前插件信息', []],
@@ -352,6 +378,7 @@ const API_SPECS = [
   ['plugin.version', '当前插件唯一版本号', []],
   ['plugin.dataDir', '插件数据目录', []],
   ['plugin.config', '插件配置对象', []],
+  ['plugin.pkg', '插件包信息（完整元数据）', []],
 
   /* cpl */
   ['cpl.version', 'CPL 版本', []],
@@ -359,6 +386,7 @@ const API_SPECS = [
   ['cpl.emit', '触发 hook', ['hookId', 'ctx']],
   ['cpl.hooks', 'hook 目录', []],
   ['cpl.apis', 'API 目录', []],
+  ['cpl.hooksFor', '某个 hook 的处理器列表', ['hookId']],
 
   /* 存储（受限） */
   ['store.settings', '读设置（脱敏）', []],
@@ -369,6 +397,7 @@ const API_SPECS = [
   ['platform.info', '运行平台信息', []],
   ['platform.node', 'Node 版本', []],
   ['platform.isWindows', '是否 Windows', []],
+  ['platform.tmpDir', '系统临时目录', []],
 ];
 
 const HOOK_MAP = new Map(HOOK_SPECS.map(([id, desc, patch, arg]) => [id, { id, desc, patch, arg }]));

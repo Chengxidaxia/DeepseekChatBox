@@ -22,7 +22,10 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { uniqueVersionOf } from './gen-unique-version.mjs';
+
+const require = createRequire(import.meta.url);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ARGV = process.argv.slice(2);
@@ -180,7 +183,54 @@ function checkMeta(files) {
   if (/permissions:\s*Array\.isArray\(spec\.permissions\)/.test(cpl)) ok('内置插件权限由 spec 声明（无统一兜底）');
   else bad('内置插件权限仍可能是统一写死的默认值');
 
+  checkApiSurface();
+
   return { version };
+}
+
+/* 接口目录（catalog.cjs）里声明的每个 hook / API，都必须真的有实现：
+ * hook 只校验格式，API 直接建一个假插件把 bridge 走一遍，防止「文档有、代码没有」。 */
+function checkApiSurface() {
+  let catalog, createCpl, createApiBridge;
+  try {
+    catalog = require(path.join(ROOT, 'server/cpl/catalog.cjs'));
+    ({ createCpl } = require(path.join(ROOT, 'server/cpl/cpl.cjs')));
+    ({ createApiBridge } = require(path.join(ROOT, 'server/cpl/api.cjs')));
+  } catch (e) {
+    bad('接口目录加载失败', e.message);
+    return;
+  }
+  const { API_SPECS, HOOK_SPECS } = catalog;
+
+  const badHooks = HOOK_SPECS.filter(([id, desc]) => !/^[a-z][a-z0-9]*(\.[a-z0-9_]+)+$/.test(id) || !desc);
+  if (badHooks.length) bad('hook 目录有非法项', badHooks.map((h) => h[0]).join(', '));
+  else ok(`hook 目录格式正确`, `${HOOK_SPECS.length} 个`);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-cb-api-'));
+  let cpl;
+  try {
+    cpl = createCpl({ dataDir: dir, version: '0.0.0', uniqueVersion: '1', mode: 'local', log: () => {} });
+    const plugin = {
+      meta: {
+        ns: 'probe', name: 'probe', version: '1.0.0', uniqueVersion: '1', config: {},
+        permissions: ['net', 'fs', 'tools', 'kv', 'config', 'ai', 'store', 'log', 'events', 'hooks', 'ui'],
+      },
+      status: 'loaded', stats: {},
+    };
+    const bridge = createApiBridge({ cpl, plugin });
+    const missing = [];
+    for (const [id] of API_SPECS) {
+      let cur = bridge;
+      for (const seg of String(id).split('.')) cur = cur == null ? undefined : cur[seg];
+      if (typeof cur !== 'function') missing.push(id);
+    }
+    if (missing.length) bad('API 声明了但没实现', missing.join(', '));
+    else ok('API 目录与能力桥一致', `${API_SPECS.length} 个全部有实现`);
+  } catch (e) {
+    bad('能力桥构建失败', e.message);
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
 }
 
 /* ------------------------------ ③ 起服务 ------------------------------ */
