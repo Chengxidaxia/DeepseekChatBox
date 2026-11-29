@@ -51,6 +51,8 @@ jobs:
             Write-Host "上次 $prev -> 本次 $env:GITHUB_SHA，需要构建"
             "skip=false" >> $env:GITHUB_OUTPUT
           }
+          # gh release download 在「还没有 nightly」时会返回 1，那是正常分支，别让它把步骤判失败
+          exit 0
 
       - name: Setup Node
         if: steps.changed.outputs.skip != 'true'
