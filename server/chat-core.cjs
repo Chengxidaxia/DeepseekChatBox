@@ -396,13 +396,15 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
     const body = { ...payload };
     delete body.__beta;
 
+    const url = upstreamUrl(beta);
+    const t0 = Date.now();
+    log(`[upstream] POST ${url} model=${body.model} msgs=${(body.messages || []).length} tools=${(body.tools || []).length} stream=true`);
     if (process.env.DS_DEBUG_PAYLOAD) {
-      log('[chat] payload roles: ' + (body.messages || []).map((m) => m.role).join(',')
-        + `  tools=${(body.tools || []).length}`);
+      log('[upstream] roles: ' + (body.messages || []).map((m) => m.role).join(','));
     }
     let r;
     try {
-      r = await fetchImpl(upstreamUrl(beta), { method: 'POST', headers: authHeaders(), body: JSON.stringify(body), signal });
+      r = await fetchImpl(url, { method: 'POST', headers: authHeaders(), body: JSON.stringify(body), signal });
     } catch (e) {
       // authHeaders 抛的 NO_KEY 也是 ChatError，必须原样往上抛，不能被改写成网络错误
       if (e instanceof ChatError) throw e;
@@ -412,8 +414,10 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
     if (!r.ok) {
       const text = await r.text().catch(() => '');
       const retryable = r.status === 429 || r.status >= 500;
+      log(`[upstream] ${r.status} 失败 ${Date.now() - t0}ms：${friendlyError(r.status, text)}`);
       throw new ChatError('HTTP', friendlyError(r.status, text), r.status, retryable);
     }
+    log(`[upstream] ${r.status} 首字节 ${Date.now() - t0}ms`);
     if (!r.body) throw new ChatError('UPSTREAM', '上游没有返回响应体', 0, false);
 
     const acc = { usage: null, finishReason: null, title: null, refusal: null, annotations: null, serverToolCalls: [], toolAcc: new Map() };
@@ -479,6 +483,8 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
       throw new ChatError('UPSTREAM', '读取上游流失败：' + e.message, 0, true);
     }
 
+    const u = acc.usage || {};
+    log(`[upstream] 完成 ${Date.now() - t0}ms finish=${acc.finishReason || '-'} in=${u.prompt_tokens || 0} out=${u.completion_tokens || 0} hit=${u.prompt_cache_hit_tokens || 0}`);
     const toolCalls = [...acc.toolAcc.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.function.name, arguments: tc.function.arguments || '{}' } }))
@@ -499,16 +505,23 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
   async function complete(payload, { signal } = {}) {
     const body = { ...payload, stream: false };
     delete body.stream_options;
+    const url = upstreamUrl(false);
+    const t0 = Date.now();
+    log(`[upstream] POST ${url} model=${body.model} msgs=${(body.messages || []).length} 非流式`);
     let r;
     try {
-      r = await fetchImpl(upstreamUrl(false), { method: 'POST', headers: { ...authHeaders(), accept: 'application/json' }, body: JSON.stringify(body), signal });
+      r = await fetchImpl(url, { method: 'POST', headers: { ...authHeaders(), accept: 'application/json' }, body: JSON.stringify(body), signal });
     } catch (e) {
       if (e instanceof ChatError) throw e;
       if (e.name === 'AbortError') throw new ChatError('ABORT', '已停止', 0, false);
       throw new ChatError('UPSTREAM', '连接上游失败：' + e.message, 0, true);
     }
     const text = await r.text();
-    if (!r.ok) throw new ChatError('HTTP', friendlyError(r.status, text), r.status, r.status === 429 || r.status >= 500);
+    if (!r.ok) {
+      log(`[upstream] ${r.status} 失败 ${Date.now() - t0}ms：${friendlyError(r.status, text)}`);
+      throw new ChatError('HTTP', friendlyError(r.status, text), r.status, r.status === 429 || r.status >= 500);
+    }
+    log(`[upstream] ${r.status} 完成 ${Date.now() - t0}ms`);
     let json;
     try { json = JSON.parse(text); } catch { throw new ChatError('UPSTREAM', '上游返回非 JSON', 0, true); }
     return json;

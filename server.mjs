@@ -63,6 +63,15 @@ function log(...a) {
   console.log('[' + logStamp() + ']', ...a);
 }
 
+/* 请求日志：默认记全部 /api/*，静态资源只在 --verbose 时记，避免刷屏。
+ * 不记的话出问题时窗口里只有启动那几行，等于没有日志。 */
+const VERBOSE_HTTP = process.argv.includes('--verbose');
+let reqSeq = 0;
+function logHttp(reqId, method, pathname, status, ms, aborted) {
+  if (!pathname.startsWith('/api/') && !VERBOSE_HTTP) return;
+  log(`[http] ${method} ${pathname} ${status} ${ms}ms${aborted ? ' 已中断' : ''}${reqId ? '  #' + reqId : ''}`);
+}
+
 // 版本号以服务端 package.json 为唯一真源；前端不再硬编码，统一通过 /api/version 读取。
 let APP_VERSION = '';
 let APP_UNIQUE_VERSION = '';
@@ -646,6 +655,17 @@ const requestHandler = async (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
   const p = url.pathname;
   const method = req.method || 'GET';
+
+  const reqT0 = Date.now();
+  const reqId = (++reqSeq).toString(36);
+  let logged = false;
+  const flushLog = (aborted) => {
+    if (logged) return;
+    logged = true;
+    logHttp(reqId, method, p, res.statusCode, Date.now() - reqT0, aborted);
+  };
+  res.on('finish', () => flushLog(false));
+  res.on('close', () => flushLog(!res.writableEnded));
 
   try {
     // 局域网访问需口令（本机 127.0.0.1 免校验）

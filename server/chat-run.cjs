@@ -206,6 +206,7 @@ function createChatRuns({
         foundTools,
       });
       run.systemPrompt = built.payload.messages.find((m) => m.role === 'system')?.content || '';
+      log(`[chat] ${run.logTag} 第 ${round} 轮请求 msgs=${built.payload.messages.length} tools=${(built.payload.tools || []).length} model=${built.payload.model}`);
 
       // 允许 hook 改请求体
       const afterBuild = await emitHook('request.after_build', { convId: conv.id, payload: built.payload, round });
@@ -308,6 +309,7 @@ function createChatRuns({
       await emitHook('response.finish_reason', { finishReason: finalMsg.finishReason, round });
       await emitHook('model.after_call', { model: built.payload.model, round, usage: result.usage, ok: true });
 
+      log(`[chat] ${run.logTag} 第 ${round} 轮完成 finish=${finalMsg.finishReason || '-'} 正文=${(finalMsg.content || '').length} 字 工具=${(finalMsg.toolCalls || []).length}`);
       pushEvent(run, 'round.end', {
         round, assistantId, finishReason: finalMsg.finishReason,
         toolCalls: finalMsg.toolCalls, usage: finalMsg.usage,
@@ -330,6 +332,7 @@ function createChatRuns({
         const name = call.function?.name || 'unknown';
         const args = call.function?.arguments || '{}';
         pushEvent(run, 'tool.call', { round, callId, name, args });
+        log(`[tool] ${run.logTag} ${name} 开始 (${String(args).slice(0, 120)})`);
         const t0 = nowMs();
         let out;
         try {
@@ -351,6 +354,7 @@ function createChatRuns({
         const rec = { id: callId, name, args, content, ok: okFlag, ms, data: payloadOut.data };
         roundRecords.push(rec);
         store.appendToolMessage(conv.id, { callId, name, content, ok: okFlag, ms, parentId: run.parentId });
+        log(`[tool] ${run.logTag} ${name} ${okFlag ? '成功' : '失败'} ${ms}ms 输出=${String(content).length} 字`);
         pushEvent(run, 'tool.result', { round, callId, name, ok: okFlag, text: content, ms, data: payloadOut.data });
         await emitHook('tool.after_result', { name, result: payloadOut, callId, ms });
       }
@@ -469,6 +473,7 @@ function createChatRuns({
       parentId: prep.parentId, continueTarget: prep.continueTarget, continuePrefix: prep.continuePrefix,
       wantTitle: prep.wantTitle, systemPrompt: '', events: [],
     };
+    run.logTag = run.runId.slice(0, 8);
     runs.set(run.runId, run);
     byConv.set(convId, run.runId);
     store.markRun(convId, run.runId);
@@ -477,6 +482,7 @@ function createChatRuns({
     run.done = (async () => {
       const started = nowMs();
       let reason = 'done';
+      log(`[chat] ${run.logTag} 开始 mode=${mode} conv=${convId} model=${prep.settings.model}`);
       pushEvent(run, 'run.start', {
         convId, mode, model: prep.settings.model,
         userMessage: prep.userMessage, parentId: prep.parentId,
@@ -502,6 +508,8 @@ function createChatRuns({
       if (run.title) store.patchConversation(convId, { title: run.title, titleFinal: true });
       if (run.mode === 'send' && !run.title && !conv.titleFinal) store.patchConversation(convId, { titleFinal: true });
       store.flushSave();
+      const u = run.usage || {};
+      log(`[chat] ${run.logTag} 结束 ${reason} 轮次=${run.round} 耗时=${nowMs() - started}ms in=${u.prompt_tokens || 0} out=${u.completion_tokens || 0}`);
       await emitHook('request.done', { ok: reason === 'done', ms: nowMs() - started, rounds: run.round, reason });
       if (run.aborted) pushEvent(run, 'run.abort', { reason: run.abortReason || 'user' });
       else if (reason !== 'error') {
@@ -532,6 +540,7 @@ function createChatRuns({
     if (run.state === 'done' || run.state === 'aborted' || run.state === 'error') return { ok: true, state: run.state };
     run.aborted = true;
     run.abortReason = reason;
+    log(`[chat] ${run.logId || String(runId).slice(0, 8)} 收到中断请求（${reason}）`);
     try { run.ctrl.abort(); } catch { /* 已结束 */ }
     for (const [callId, d] of run.delegations) {
       clearTimeout(d.timer);

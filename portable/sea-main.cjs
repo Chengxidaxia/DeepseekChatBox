@@ -213,7 +213,7 @@ const cpl = _createCpl({
   version: VERSION,
   uniqueVersion: UNIQUE_VERSION,
   mode: 'local',
-  log: (...a) => console.log('[cpl]', ...a),
+  log: (...a) => seaLog('[cpl]', ...a),
   host: {
     getConversations: () => store.listConversations(),
     getCurrentConv: () => {
@@ -289,11 +289,11 @@ const cpl = _createCpl({
   },
 });
 
-const tools = _createTools({ store, log: (...a) => console.log('[tools]', ...a), dataDir: DATA_DIR, cpl });
+const tools = _createTools({ store, log: (...a) => seaLog('[tools]', ...a), dataDir: DATA_DIR, cpl });
 
 const chatCore = _chatCoreMod.createChatCore({
   store, tools,
-  log: (...a) => console.log('[chat]', ...a),
+  log: (...a) => seaLog(...a),
   tokenize: (t) => {
     const r = globalThis.__dsTokenize ? globalThis.__dsTokenize(String(t ?? '')) : null;
     return { count: r?.count ?? Math.ceil(String(t ?? '').length / 1.6) };
@@ -305,7 +305,7 @@ chatCoreRef = chatCore;
 
 const chatRuns = _chatRunMod.createChatRuns({
   store, cpl, core: chatCore,
-  log: (...a) => console.log('[chat]', ...a),
+  log: (...a) => seaLog(...a),
   maxRounds: Number(store.rawSettings().maxToolRounds) || 1024,
 });
 chatRunsRef = chatRuns;
@@ -313,7 +313,7 @@ chatRuns.recover();
 
 const scheduler = _schedulerMod.createScheduler({
   dataDir: DATA_DIR,
-  log: (...a) => console.log('[schedule]', ...a),
+  log: (...a) => seaLog('[schedule]', ...a),
   invoke: async (ns, name, args) => {
     const entry = cpl.registry.apis.get(`${ns}:${name}`);
     if (!entry || typeof entry.fn !== 'function') throw new Error(`插件 API 不存在：${ns}:${name}`);
@@ -531,10 +531,36 @@ const MOCK_MODELS = {
 };
 
 /* -------------------------------- 路由 -------------------------------- */
+const pad2 = (n) => String(n).padStart(2, '0');
+function seaStamp() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function seaLog(...args) { console.log('[' + seaStamp() + ']', ...args); }
+
+/* 请求日志：默认记全部 /api/*，静态资源只在 --verbose 时记 */
+const VERBOSE_HTTP = process.argv.includes('--verbose');
+let reqSeq = 0;
+function seaLogHttp(reqId, method, pathname, status, ms, aborted) {
+  if (!pathname.startsWith('/api/') && !VERBOSE_HTTP) return;
+  seaLog(`[http] ${method} ${pathname} ${status} ${ms}ms${aborted ? ' 已中断' : ''}${reqId ? '  #' + reqId : ''}`);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
   const p = url.pathname;
   const method = req.method || 'GET';
+
+  const reqT0 = Date.now();
+  const reqId = (++reqSeq).toString(36);
+  let logged = false;
+  const flushLog = (aborted) => {
+    if (logged) return;
+    logged = true;
+    seaLogHttp(reqId, method, p, res.statusCode, Date.now() - reqT0, aborted);
+  };
+  res.on('finish', () => flushLog(false));
+  res.on('close', () => flushLog(!res.writableEnded));
 
   try {
     if (lan && await lan.guard(req, res, url)) return;
