@@ -1,6 +1,6 @@
 # CPL 接口文档
 
-> DeepSeek ChatBox v1.17.0（uniqueVersion `101700`）· 共 **147 个 API**、**169 个 hook**。
+> DeepSeek ChatBox v1.17.1（uniqueVersion `101701`）· 共 **147 个 API**、**169 个 hook**。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。
 
 ## 怎么调
