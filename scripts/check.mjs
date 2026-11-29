@@ -22,6 +22,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { uniqueVersionOf } from './gen-unique-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ARGV = process.argv.slice(2);
@@ -110,6 +111,16 @@ function checkMeta(files) {
   const pkg = readJson(path.join(ROOT, 'package.json')) || {};
   const version = pkg.version || '';
   version ? ok('package.json 版本号', 'v' + version) : bad('package.json 读不到版本号');
+
+  /* 唯一版本号（uniqueVersion）：每次升版本都必须跟着变，插件依赖的版本条件靠它比较。
+   * 发版时 release.py 会跑 scripts/gen-unique-version.mjs，这里兜底检查漏跑的情况。 */
+  try {
+    const want = uniqueVersionOf(version);
+    if (String(pkg.uniqueVersion || '') === want) ok('uniqueVersion 与版本号一致', want);
+    else bad('uniqueVersion 缺失或与版本号不一致', `应为 ${want}，实为 ${pkg.uniqueVersion ?? '(缺失)'}；跑 node scripts/gen-unique-version.mjs`);
+  } catch (e) {
+    bad('uniqueVersion 计算失败', e.message);
+  }
 
   // 前端不该再自带版本号（统一走 /api/version）
   const verJs = path.join(ROOT, 'public/js/version.js');
