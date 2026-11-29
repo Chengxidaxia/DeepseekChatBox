@@ -727,3 +727,8 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 `vX.Y.Z.buildN` 那套累计构建计数**只属于 iOS 原生仓库**（`deepseek-chatbox-cpp`），
 口径见该仓库 `docs/版本号与构建计数.md`。根目录 `build-count.json` 已删除（历史留档停在 88，`release.py` 不读写）；
 `--test` 只影响 Release 标题的「（测试构建）」标注。
+
+**插件用的 `uniqueVersion`（唯一版本号）随 `version` 自动生成**：规则 `MAJOR*1e9 + MINOR*1e6 + PATCH*1e3`
+（`1.16.3` → `1016003000`、`1.16.4` → `1016004000`），落在 `package.json` 的 `uniqueVersion` 字段。
+发版时 `release.py` 会调用 `scripts/gen-unique-version.mjs` 重算并写回，`npm run check` 同时校验有没有漏改；
+内置插件 `cdcp` / `cdcptools` / `cpl` 直接取这个值，插件依赖里写 `cdcp@>=1016003000:foo` 才有意义。
