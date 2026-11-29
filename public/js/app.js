@@ -2063,18 +2063,9 @@ function startEdit(m) {
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.style.height = Math.min(320, ta.scrollHeight + 8) + 'px';
-  // 与主输入框保持一致的换行语义：Enter 不干预（保留默认换行），Ctrl/⌘+Enter 也显式换行
-  ta.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
-      e.preventDefault();
-      const pos = ta.selectionStart;
-      ta.setRangeText('\n', pos, ta.selectionEnd, 'end');
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-  });
-
-  cancel.addEventListener('click', () => renderChat());
-  save.addEventListener('click', () => {
+  // 与主输入框同一套语义：Enter 发送（保存并重新生成），Shift/Alt+Enter 换行，
+  // Ctrl/⌘+Enter 显式插入 \n（多数浏览器对 Ctrl+Enter 不产生换行输入，只 return 会被吞掉）。
+  const commit = () => {
     const text = ta.value.trim();
     if (!text) return;
     normalizeConv(conv);
@@ -2083,7 +2074,24 @@ function startEdit(m) {
     appendBranch(conv, m.parentId ?? null, [edited]);
     renderChat();
     startRun({ conv, mode: 'edit', targetId: m.id, input: { text, attachments: editAtts.slice(), clientId: edited.id } });
+  };
+
+  ta.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const pos = ta.selectionStart;
+      ta.setRangeText('\n', pos, ta.selectionEnd, 'end');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    if (e.shiftKey || e.altKey) return;   // 交给浏览器默认换行
+    e.preventDefault();
+    commit();
   });
+
+  cancel.addEventListener('click', () => renderChat());
+  save.addEventListener('click', commit);
 }
 
 async function copyMessage(m) {
