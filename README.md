@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.16.6**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.17.0**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -277,12 +277,12 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 myplugin.zip
 ├─ data.json        清单：id / version / uniqueVersion（可选）/ name / description / author / permissions / requires …
 ├─ contents/*.json  方法定义：{ id, name, actions:[{type,event,args}], before, after }（声明式拦截用这个就够了）
-├─ scripts/*.js|py  代码（复杂逻辑；可只放其中一个；py 里可 import cdcp）
+├─ scripts/*.ts|js|py|lua|rb  代码（根目录才是入口，子目录只作模块）
 ├─ assets/          素材
 └─ fav.png          图标（缺了用默认图标）
 ```
 
-三种写法可以共存：`json` 负责声明式拦截，`js` / `py` 负责写逻辑。同一个插件里的方法共享一个命名空间。
+五种写法可以共存：`json` 负责声明式拦截，`ts` / `js` / `py` / `lua` / `rb` 负责写逻辑。同一个插件里的方法共享一个命名空间。
 
 #### ID 体系
 
@@ -355,6 +355,61 @@ API 覆盖：消息 / 会话 / 工具 / hook / 事件总线 / KV / 配置 / 网�
 - `args` 里的 `"{{content}}"` 会从上下文取值
 - `event: "ctx.set"` 是约定出口：参数对象直接合并回上下文（可改写能力）
 - `before` / `after` 填完整 ID，决定同一点上多个处理器的先后（拓扑排序）
+
+#### TypeScript 插件（v1.17.0：可直写 .ts，js 完全兼容）
+
+`scripts/*.ts` 在进沙箱前转成 CJS：类型擦除用 Node 内置的 `module.stripTypeScriptTypes`（`transform` 模式），
+再把 `import` / `export` 改写成 `require` / `module.exports`。**不做类型检查**（那是 `tsc --noEmit` 的事）。
+
+```ts
+import type { Cdcp } from 'cdcp';
+import cdcp from 'cdcp';
+import { count } from './lib/text';
+
+cdcp.tool('word_count', { description: '统计词数' }, (args: { text?: string }) => {
+  const r = count(String(args?.text ?? ''));
+  return { ok: true, text: `${r.words} 词`, data: r };
+});
+cdcp.run();
+```
+
+| 项 | 说明 |
+|---|---|
+| 支持语法 | `interface` / `type` / 泛型 / `as` / `satisfies` / 非空断言 / `enum` / `namespace` / 参数属性 / `declare` / `import type` |
+| 不支持 | `export * from`、`export { } from`、装饰器、tsconfig 的路径别名 |
+| import 形态 | `import x from` / `import { a as b }` / `import * as ns` / `import 'side'` 都会改写 |
+| 多文件 | 只有 `scripts/` **根目录**是入口；`scripts/lib/*.ts` 只作模块，被 import 时才加载 |
+| 模块解析 | `./util` 自动补 `.ts`/`.js`/`.json`；写 `./util.js` 但只有 `.ts` 会自动回退；不能出插件目录 |
+| 类型补全 | `data/cpl/jsruntime/cdcp/index.d.ts`，在 tsconfig 里用 `paths` 指过去即可 |
+| js 兼容 | `.js` 老写法（`module.exports = function (api) {}`）与 ESM 写法都照旧可跑 |
+
+#### Lua / Ruby 插件（v1.17.0）
+
+`scripts/*.lua` / `*.rb` 由宿主拉起**长驻子进程**，JSON-Lines 与宿主通信，注册出来的 hook / 工具 / API 与 js 插件等价。
+
+```lua
+local cdcp = require('cdcp')
+cdcp.tool('lua_count', '统计字符数', function(args)
+  return { ok = true, text = 'len=' .. #tostring(args.text or '') }
+end)
+cdcp.run()
+```
+
+```ruby
+require "cdcp"
+Cdcp.tool("ruby_count", "统计字符数") do |args|
+  { ok: true, text: "len=#{args["text"].to_s.length}" }
+end
+Cdcp.run
+```
+
+| 项 | 说明 |
+|---|---|
+| 版本 | Lua 5.3 / 5.4 / LuaJIT；Ruby ≥ 3.0 |
+| 解释器 | 设置 → 通用 → **脚本解释器**，三行分别填 Python / Lua / Ruby；留空自动探测 |
+| 探测接口 | `POST /api/langs/probe`（body `{"lang":"lua","path":""}`）、`GET /api/langs/list?lang=lua`、`GET /api/langs/status` |
+| 协议 | 每行一个 JSON；调试用 `cdcp.log`，`print` / `puts` 会被当成非协议输出丢弃 |
+| 回收 | 卸载 / 禁用 / 全部重载都会 kill 子进程 |
 
 #### Python 插件（v1.16.6：完整能力 + 可指定解释器）
 
@@ -567,6 +622,10 @@ Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续�
 | Python 插件完整能力 | v1.16.6 | `import cdcp` 后可调全部 147 个 API、注册 hook / 工具 / API；长驻子进程 + JSON-Lines 双工 RPC，读 stdin 与执行处理器分线程 |
 | Python 解释器可配置 | v1.16.6 | 设置 → 通用 → Python 解释器：填路径就只认它，留空自动探测 `python`/`python3`/`py`；`/api/python/probe` 可预先验证 |
 | CPL 文档重写 + Wiki 扩充 | v1.16.6 | 插件包结构补全 `contents/` `scripts/` `assets/` `fav.png`；新增快速开始 / JSON 参考 / JS / Python / 常见问题 5 页 |
+| TypeScript 插件 | v1.17.0 | `scripts/*.ts` 直写：Node 内置类型擦除（enum / namespace / 参数属性 / `import type`）+ ESM→CJS 改写；js 老写法完全兼容 |
+| TS 类型声明 | v1.17.0 | 宿主生成 `cdcp/index.d.ts`，`import cdcp from 'cdcp'` 有补全；多文件相对导入自动补 `.ts` 并限制在插件目录内 |
+| Lua / Ruby 插件 | v1.17.0 | `scripts/*.lua` / `*.rb` 长驻子进程 + `cdcp` 库，注册 hook / 工具 / API；卸载自动回收进程 |
+| 脚本解释器可配置 | v1.17.0 | 设置 → 通用 → 脚本解释器：Python / Lua / Ruby 三行独立配置，留空自动探测；`/api/langs/probe`、`/api/langs/list` |
 
 ---
 
@@ -586,6 +645,10 @@ deepseek-chatbox/
 │  ├─ package.cjs          插件包校验（data.json、方法定义、路径安全）
 │  ├─ zip.cjs              零依赖 zip 读取
 │  ├─ api.cjs              能力桥（147 个 API 的实现）
+│  ├─ jsruntime.cjs        js 运行时：生成 cdcp 库（index.js + index.d.ts）
+│  ├─ tsruntime.cjs        ts 转译：Node 内置类型擦除 + ESM→CJS 改写
+│  ├─ pyruntime.cjs        py 运行时：生成 cdcp 包 + 长驻子进程 JSON-Lines 协议
+│  ├─ langs.cjs            lua / ruby 运行时：cdcp 库 + LangWorker
 │  └─ builtin/             内置插件（自包含，和第三方插件同一条注册路径）
 │     ├─ tools.plugin.cjs  内置工具插件 cdcptools：把实现逐项注册进注册表
 │     └─ tools/
@@ -594,7 +657,9 @@ deepseek-chatbox/
 │        ├─ impl/          按领域拆的实现：account / web / text / codec / numeric / system
 │        └─ lib/           底层能力：html / net / search / calc / qr / shell / toolindex / subagent
 ├─ docs/                   CPL 接口文档（由 scripts/gen-docs.mjs 从源码生成，同时发布到 GitHub Wiki）
-│  ├─ cpl-plugin.md        插件开发指南（包结构 / data.json / 三种写法 / 依赖与版本条件）
+│  ├─ cpl-plugin.md        插件开发指南（包结构 / data.json / 五种写法 / 依赖与版本条件）
+│  ├─ cpl-ts.md            TypeScript 插件（转译规则 / 多文件 / 类型补全）
+│  ├─ cpl-langs.md         Lua / Ruby 插件
 │  ├─ cpl-api.md           147 个 API 全表
 │  ├─ cpl-hooks.md         169 个 hook 全表
 │  └─ builtin-tools.md     44 个内置工具清单

@@ -233,7 +233,7 @@ function toolDoc() {
 /* ----------------------------- 插件开发指南 ----------------------------- */
 /* 正文统一放在 scripts/docs/plugin.mjs，这里只做引用与拼装。
  * 单页内容较长且相互引用，放在独立模块里更好维护。 */
-import { pluginDoc, quickstartDoc, jsonDoc, jsDoc, pyDoc, faqDoc } from './docs/plugin.mjs';
+import { pluginDoc, quickstartDoc, jsonDoc, jsDoc, tsDoc, langDoc, pyDoc, faqDoc } from './docs/plugin.mjs';
 
 /* ----------------------------- 写文件 ----------------------------- */
 function writeAll(dir) {
@@ -244,6 +244,8 @@ function writeAll(dir) {
     'cpl-quickstart.md': quickstartDoc(),
     'cpl-json.md': jsonDoc(),
     'cpl-js.md': jsDoc(),
+    'cpl-ts.md': tsDoc(),
+    'cpl-langs.md': langDoc(),
     'cpl-python.md': pyDoc(),
     'cpl-faq.md': faqDoc(),
     'cpl-api.md': apiDoc(),
@@ -283,7 +285,9 @@ if (wi > 0) {
       '| [[快速开始]] | 5 分钟做一个「输入清理」插件：目录、`data.json`、`contents/*.json`、打包、安装、验证 |',
       `| [[CPL 插件开发]] | 插件包**完整目录结构**（\`data.json\` / \`contents/\` / \`scripts/\` / \`assets/\` / \`fav.png\`）、全部清单字段、三种写法、权限、依赖、调试 |`,
       '| [[JSON 插件参考]] | `contents/*.json` 逐字段参考：方法对象、action 对象、`event` 的三种形态、`{{…}}` 取值、执行顺序、常见报错 |',
-      '| [[JS 插件]] | `scripts/*.js` 入口签名、注册工具 / hook / 插件 API / UI、存储与网络、沙箱限制 |',
+      '| [[JS 插件]] | `scripts/*.js` 入口签名、`cdcp` 库、注册工具 / hook / 插件 API / UI、存储与网络、沙箱限制 |',
+      '| [[TypeScript 插件]] | **推荐**：`scripts/*.ts` 类型擦除、ESM 改写、多文件、类型补全、支持与不支持的语法 |',
+      '| [[Lua 与 Ruby 插件]] | `scripts/*.lua` / `*.rb` 长驻子进程、`cdcp` 库写法、解释器配置、排错 |',
       '| [[Python 插件]] | 设置里指定解释器、`import cdcp` 的三种写法、装饰器、调用全部接口、协议与生命周期、排错 |',
       `| [[CPL 接口文档]] | ${API_SPECS.length} 个 API 全表（按命名空间分组），含权限与调用示例 |`,
       `| [[CPL Hook 目录]] | ${HOOK_SPECS.length} 个 hook 全表，标注是否可改写上下文 |`,
@@ -297,8 +301,9 @@ if (wi > 0) {
       '├─ data.json        清单（必需）：id / version / name / permissions / requires …',
       '├─ contents/        方法定义 *.json（json 插件的主体）',
       '│  └─ trim.json     { id, name, actions:[{type,event,args}], before, after }',
-      '├─ scripts/         代码：*.js 或 *.py',
-      '│  ├─ main.js       module.exports = function (api) { … }',
+      '├─ scripts/         代码：*.ts / *.js / *.py / *.lua / *.rb（根目录才算入口）',
+      '│  ├─ main.ts       import cdcp from \'cdcp\' … cdcp.run()',
+      '│  ├─ main.js       老写法 module.exports = function (api) { … } 仍然可用',
       '│  └─ main.py       import cdcp … cdcp.run()',
       '├─ assets/          静态资源（可选）',
       '└─ fav.png          图标（可选）',
@@ -319,6 +324,8 @@ if (wi > 0) {
     'CPL 插件开发.md': NAV + docs['cpl-plugin.md'],
     'JSON 插件参考.md': NAV + docs['cpl-json.md'],
     'JS 插件.md': NAV + docs['cpl-js.md'],
+    'TypeScript 插件.md': NAV + docs['cpl-ts.md'],
+    'Lua 与 Ruby 插件.md': NAV + docs['cpl-langs.md'],
     'Python 插件.md': NAV + docs['cpl-python.md'],
     '常见问题.md': NAV + docs['cpl-faq.md'],
     'CPL 接口文档.md': NAV + docs['cpl-api.md'],
