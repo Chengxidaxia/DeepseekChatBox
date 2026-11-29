@@ -131,6 +131,16 @@ def bump(ver: str) -> None:
     else:
         print(WARN, 'scripts/gen-unique-version.mjs 不存在，跳过 uniqueVersion 生成')
 
+    # 接口文档（docs/*.md）里的版本号、接口数量都是从源码派生的，升完版本必须重生成，
+    # 否则发出去的文档会停在上一版。
+    gen_docs = os.path.join(ROOT, 'scripts', 'gen-docs.mjs')
+    if os.path.exists(gen_docs):
+        r = sh([node_bin(), 'scripts/gen-docs.mjs'], check=False)
+        if r.returncode == 0:
+            print(OK, 'docs/ 已按新版本重生成')
+        else:
+            print(WARN, 'docs 生成失败，稍后手动跑 node scripts/gen-docs.mjs')
+
     # 前端 public/js/version.js 不再硬编码版本号：版本真源只在后端
     # （package.json + 便携版 sea-main.cjs），前端运行时经 /api/version 读取。
 

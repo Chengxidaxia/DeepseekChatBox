@@ -1,0 +1,325 @@
+# CPL 接口文档
+
+> DeepSeek ChatBox v1.16.4（uniqueVersion `101604`）· 共 **144 个 API**、**169 个 hook**。
+> 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。
+
+## 怎么调
+
+插件方法、hook 处理器都会拿到一个 `api` 对象（js 插件）或 `host.api`（json / py 插件），按命名空间点下去就是接口：
+
+```js
+module.exports = {
+  async onLoad(api) {
+    api.log.info('插件已加载', api.plugin.pkg().version);
+    const cfg = api.config.get('threshold', 5);
+    const rows = await api.net.json('https://example.com/data.json');
+    api.kv.set('lastFetch', Date.now());
+  },
+};
+```
+
+同步接口直接返回值；标了 `async` 的（`net.*`、`ai.*`、`tools.call`、`hooks.emit`）返回 Promise。
+
+## 权限
+
+能力调用受 `data.json` 的 `permissions` 约束，没声明的用到就抛「权限不足」：
+
+| 权限 | 覆盖范围 |
+| --- | --- |
+| `net` | `net.*` |
+| `fs` | `fs.*`（仍然只能落在插件自己的数据目录） |
+| `tools` | `tools.register` / `tools.unregister`、`tools.call` 跨插件调用 |
+| `kv` | `kv.*` |
+| `config` | `config.*` |
+| `ai` | `ai.*` |
+| `store` | `store.patchSettings` |
+| `ui` | `ui.*` |
+| `log` | `log.*` |
+| `events` | `events.*` |
+| `hooks` | `hooks.register` / `hooks.unregister` |
+
+可用权限共 11 个：`net`、`fs`、`ui`、`tools`、`kv`、`config`、`ai`、`store`、`log`、`events`、`hooks`。
+
+## 消息（`messages.*`，10 个）
+
+读写当前会话的消息数组（受宿主上下文限制，不直接落盘）
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `messages.list` | 读取会话消息列表 | `convId?` |
+| `messages.get` | 按 id 取一条消息 | `convId?`, `msgId` |
+| `messages.find` | 按条件查消息 | `convId?`, `predicate` |
+| `messages.append` | 追加一条消息 | `convId?`, `message` |
+| `messages.update` | 更新消息字段 | `convId?`, `msgId`, `patch` |
+| `messages.remove` | 删除消息 | `convId?`, `msgId` |
+| `messages.clear` | 清空会话消息 | `convId?` |
+| `messages.count` | 消息条数 | `convId?` |
+| `messages.last` | 取最后一条消息 | `convId?`, `role?` |
+| `messages.search` | 按关键词检索消息 | `convId?`, `keyword`, `opts?` |
+
+## 会话（`convs.*`，12 个）
+
+会话的增删改查、切换、置顶、分组与导入导出
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `convs.list` | 会话列表 | — |
+| `convs.get` | 取会话 | `id` |
+| `convs.current` | 当前会话 | — |
+| `convs.create` | 新建会话 | `title?` |
+| `convs.delete` | 删除会话 | `id` |
+| `convs.rename` | 重命名会话 | `id`, `title` |
+| `convs.switch` | 切换会话 | `id` |
+| `convs.pin` | 置顶切换 | `id`, `pinned?` |
+| `convs.move` | 移动到分组 | `id`, `groupId` |
+| `convs.export` | 导出会话 | `id?` |
+| `convs.import` | 导入会话 | `payload` |
+| `convs.count` | 会话数量（可按分组） | `groupId?` |
+
+## 分组（`groups.*`，5 个）
+
+会话分组的增删改与排序
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `groups.list` | 分组列表 | — |
+| `groups.create` | 新建分组 | `name` |
+| `groups.rename` | 重命名分组 | `id`, `name` |
+| `groups.delete` | 删除分组 | `id` |
+| `groups.move` | 分组排序 | `id`, `index` |
+
+## 工具（`tools.*`，6 个）
+
+注册 / 注销 / 查询 / 调用工具；工具名会加命名空间前缀
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `tools.register` | 注册工具 | `tool` |
+| `tools.unregister` | 注销工具 | `name` |
+| `tools.list` | 工具清单 | — |
+| `tools.get` | 取工具定义 | `name` |
+| `tools.call` | 调用工具 | `name`, `args` |
+| `tools.names` | 工具名数组 | — |
+
+## Hook（`hooks.*`，4 个）
+
+注册与触发 hook；hook 可以改写上下文
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `hooks.register` | 注册 hook | `spec` |
+| `hooks.unregister` | 注销 hook | `hookId` |
+| `hooks.list` | hook 清单 | `hookId?` |
+| `hooks.emit` | 主动触发 hook | `hookId`, `ctx` |
+
+## 事件（`events.*`，4 个）
+
+插件私有事件总线，命名空间自动加前缀，不会串到别的插件
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `events.on` | 订阅自定义事件 | `name`, `fn` |
+| `events.once` | 订阅一次 | `name`, `fn` |
+| `events.off` | 取消订阅 | `name`, `fn` |
+| `events.emit` | 派发自定义事件 | `name`, `payload` |
+
+## KV 存储（`kv.*`，9 个）
+
+插件私有键值存储，落在插件目录的 `_kv.json`，延迟合并落盘
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `kv.get` | 读键 | `key`, `fallback?` |
+| `kv.set` | 写键 | `key`, `value` |
+| `kv.delete` | 删键 | `key` |
+| `kv.keys` | 列出键 | `prefix?` |
+| `kv.clear` | 清空命名空间 | — |
+| `kv.incr` | 自增计数 | `key`, `delta?` |
+| `kv.has` | 判断键存在 | `key` |
+| `kv.mget` | 批量读键 | `keys` |
+| `kv.mset` | 批量写键 | `obj` |
+
+## 配置（`config.*`，6 个）
+
+插件配置项，落在 `_config.json`；schema 在 `data.json` 的 `config` 字段里声明
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `config.get` | 读插件配置项 | `key`, `fallback?` |
+| `config.set` | 写插件配置项 | `key`, `value` |
+| `config.all` | 全部配置 | — |
+| `config.schema` | 配置 schema | — |
+| `config.has` | 判断配置项存在 | `key` |
+| `config.reset` | 恢复默认配置 | `key?` |
+
+## 内存缓存（`cache.*`，4 个）
+
+进程内 TTL 缓存，不落盘、重启即失效，适合放热数据
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `cache.get` | 读缓存 | `key`, `fallback?` |
+| `cache.set` | 写缓存（可带 ttl 毫秒） | `key`, `value`, `ttl?` |
+| `cache.delete` | 删缓存 | `key` |
+| `cache.clear` | 清空缓存 | — |
+
+## 网络（`net.*`，6 个）
+
+HTTP 请求；`fetch` 返回结构化结果，`get/post/json` 是便捷封装
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `net.fetch` | 发起 HTTP 请求 | `url`, `opts?` |
+| `net.get` | GET 文本 | `url`, `opts?` |
+| `net.post` | POST 请求 | `url`, `body`, `opts?` |
+| `net.head` | HEAD 探测 | `url` |
+| `net.download` | 下载为 Buffer | `url`, `opts?` |
+| `net.json` | GET 并解析 JSON | `url`, `opts?` |
+
+## 文件（`fs.*`，9 个）
+
+只能读写插件自己的数据目录，路径穿越会被拒绝
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `fs.read` | 读插件目录文件 | `relPath`, `encoding?` |
+| `fs.write` | 写插件目录文件 | `relPath`, `data` |
+| `fs.exists` | 判断存在 | `relPath` |
+| `fs.list` | 列目录 | `relDir?` |
+| `fs.remove` | 删文件 | `relPath` |
+| `fs.mkdir` | 建目录 | `relDir` |
+| `fs.stat` | 文件信息 | `relPath` |
+| `fs.append` | 追加写文件 | `relPath`, `data` |
+| `fs.copy` | 复制文件 | `from`, `to` |
+
+## 界面（`ui.*`，12 个）
+
+声明式 UI：按钮、设置分区、侧栏项、命令、提示、通知
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `ui.toast` | 轻提示 | `text`, `level?` |
+| `ui.notify` | 通知 | `text`, `opts?` |
+| `ui.dialog` | 弹窗 | `html`, `opts?` |
+| `ui.confirm` | 确认框 | `text` |
+| `ui.addComposerButton` | 加输入区按钮 | `spec` |
+| `ui.addSettingsSection` | 加设置分区 | `spec` |
+| `ui.addMessageAction` | 加消息操作 | `spec` |
+| `ui.addSidebarItem` | 加侧栏项 | `spec` |
+| `ui.addCommand` | 注册命令 | `spec` |
+| `ui.addSlashCommand` | 注册斜杠命令 | `spec` |
+| `ui.setThemeToken` | 设置主题变量 | `name`, `value` |
+| `ui.openUrl` | 打开链接 | `url` |
+
+## 日志（`log.*`，4 个）
+
+写入插件日志，可在插件页「日志」里看到
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `log.debug` | 调试日志 | `...args` |
+| `log.info` | 信息日志 | `...args` |
+| `log.warn` | 警告日志 | `...args` |
+| `log.error` | 错误日志 | `...args` |
+
+## 工具函数（`util.*`，25 个）
+
+哈希、编码、JSON、日期、模板、路径取值等纯函数
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `util.uuid` | 生成 UUID | — |
+| `util.hash` | 文本哈希 | `text`, `alg?` |
+| `util.base64.encode` | base64 编码 | `text` |
+| `util.base64.decode` | base64 解码 | `text` |
+| `util.json.parse` | 安全 JSON 解析 | `text`, `fallback?` |
+| `util.json.stringify` | JSON 序列化 | `value`, `pretty?` |
+| `util.sleep` | 延时 | `ms` |
+| `util.clamp` | 数值夹取 | `v`, `min`, `max` |
+| `util.format` | 模板占位替换 | `tpl`, `vars` |
+| `util.slug` | 生成 slug | `text` |
+| `util.random` | 随机数/抽取 | `min?`, `max?` |
+| `util.now` | 当前时间戳 | — |
+| `util.date.format` | 日期格式化 | `ts?`, `fmt?` |
+| `util.date.diff` | 日期差 | `a`, `b`, `unit?` |
+| `util.bytes` | 字节数格式化 | `n` |
+| `util.truncate` | 截断文本 | `text`, `max`, `tail?` |
+| `util.deepMerge` | 深合并 | `a`, `b` |
+| `util.template` | 简单模板渲染 | `tpl`, `vars` |
+| `util.stripTags` | HTML 转纯文本 | `html` |
+| `util.escapeHtml` | HTML 转义 | `text` |
+| `util.hmac` | HMAC 签名 | `text`, `key`, `alg?` |
+| `util.parseBytes` | 解析 “1.5MB” 为字节数 | `text` |
+| `util.mask` | 敏感文本掩码 | `text`, `keep?` |
+| `util.get` | 按点路径取值 | `obj`, `path`, `fallback?` |
+| `util.set` | 按点路径赋值 | `obj`, `path`, `value` |
+
+## AI（`ai.*`，4 个）
+
+调用宿主的大模型通道（补全 / 多轮 / 摘要 / 压缩历史）
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `ai.complete` | 一次补全 | `prompt`, `opts?` |
+| `ai.chat` | 多轮对话 | `messages`, `opts?` |
+| `ai.summarize` | 摘要 | `text`, `opts?` |
+| `ai.compressHistory` | 压缩历史 | `messages`, `opts?` |
+
+## 上下文（`ctx.*`，5 个）
+
+统计 token、按 token 截断、读系统提示词与消息
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `ctx.countTokens` | 统计 token | `text` |
+| `ctx.truncate` | 按 token 截断 | `text`, `maxTokens` |
+| `ctx.systemPrompt` | 读取系统提示词 | — |
+| `ctx.messages` | 当前上下文消息 | `convId?` |
+| `ctx.estimate` | 估算一组消息的 token | `messages` |
+
+## 插件自身（`plugin.*`，6 个）
+
+当前插件的元信息、版本、数据目录、配置
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `plugin.info` | 当前插件信息 | — |
+| `plugin.self` | 当前插件命名空间 | — |
+| `plugin.version` | 当前插件唯一版本号 | — |
+| `plugin.dataDir` | 插件数据目录 | — |
+| `plugin.config` | 插件配置对象 | — |
+| `plugin.pkg` | 插件包信息（完整元数据） | — |
+
+## 加载器（`cpl.*`，6 个）
+
+CPL 版本、插件列表、hook/API 目录、主动触发 hook
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `cpl.version` | CPL 版本 | — |
+| `cpl.plugins` | 已装插件列表 | — |
+| `cpl.emit` | 触发 hook | `hookId`, `ctx` |
+| `cpl.hooks` | hook 目录 | — |
+| `cpl.apis` | API 目录 | — |
+| `cpl.hooksFor` | 某个 hook 的处理器列表 | `hookId` |
+
+## 应用存储（`store.*`，3 个）
+
+读取脱敏设置、按白名单修改设置、取 API Key 掩码
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `store.settings` | 读设置（脱敏） | — |
+| `store.patchSettings` | 改设置（白名单） | `patch` |
+| `store.apiKeyPreview` | Key 掩码 | — |
+
+## 平台（`platform.*`，4 个）
+
+运行平台、架构、Node 版本、临时目录
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `platform.info` | 运行平台信息 | — |
+| `platform.node` | Node 版本 | — |
+| `platform.isWindows` | 是否 Windows | — |
+| `platform.tmpDir` | 系统临时目录 | — |
