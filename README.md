@@ -294,11 +294,14 @@ myplugin.zip
 | `myplug:onSend` | 插件 `myplug` 的方法，不限版本 |
 | `myplug@13520:onSend` | 同上，且唯一版本号必须等于 13520 |
 | `myplug@>=13520:onSend` | 大于等于；另支持 `>` `=` `<` `<=` |
-| `myplug@[13520,14520]:onSend` | 闭区间；也支持 `(a,b)` `[a,b)` `(a,b]` |
+| `myplug@>=1.16.3:onSend` | 3 段式写法，等价于 `>=101603`（1.16.3 的 uniqueVersion） |
+| `myplug@[13520,14520]:onSend` | 闭区间；也支持 `(a,b)` `[a,b)` `(a,b]`，端点可写 3 段式 |
 | `@>=13520:onSend` | 省略命名空间 + 带版本：插件内指向自己，其余指向 `cdcp` |
 
 - `@` 与版本条件必须**同时出现或同时省略**
-- 版本号是 **unsigned long long**（与语义版本无关，纯数字，用 BigInt 比较）
+- 版本号是 **unsigned long long**（与语义版本无关，用 BigInt 比较）；`@` 后既可以写纯数字，
+  也可以写 **3 段式 `MAJOR.MINOR.PATCH`**，解析时按 `MAJOR 1 位 + MINOR 3 位 + PATCH 2 位` 折成同一个数
+  （`1.16.3` → `101603`），两种写法完全等价
 - 版本条件在**调用侧真的会校验**：工具 / API / hook 解析时都会比对目标的 `uniqueVersion`，
   比如 `demo@>999:foo` 当前是 `13520` 就会失败并明确告诉你「版本条件不满足：…（当前 uniqueVersion 13520）」，
   不会静默命中一个不匹配的版本
@@ -728,7 +731,11 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 口径见该仓库 `docs/版本号与构建计数.md`。根目录 `build-count.json` 已删除（历史留档停在 88，`release.py` 不读写）；
 `--test` 只影响 Release 标题的「（测试构建）」标注。
 
-**插件用的 `uniqueVersion`（唯一版本号）随 `version` 自动生成**：规则 `MAJOR*1e9 + MINOR*1e6 + PATCH*1e3`
-（`1.16.3` → `1016003000`、`1.16.4` → `1016004000`），落在 `package.json` 的 `uniqueVersion` 字段。
-发版时 `release.py` 会调用 `scripts/gen-unique-version.mjs` 重算并写回，`npm run check` 同时校验有没有漏改；
-内置插件 `cdcp` / `cdcptools` / `cpl` 直接取这个值，插件依赖里写 `cdcp@>=1016003000:foo` 才有意义。
+**插件用的 `uniqueVersion`（唯一版本号）随 `version` 自动生成**：规则是**定宽拼接**——
+`MAJOR` 1 位 + `MINOR` 3 位 + `PATCH` 2 位，逐段补零、整体不带前导零（`1.16.3` → `1 016 03` → `101603`，
+`1.16.4` → `101604`，`1.2.0` → `100200`，`2.0.0` → `200000`）。每段上限 `MAJOR 0..9` / `MINOR 0..999` / `PATCH 0..99`，
+落在 `package.json` 的 `uniqueVersion` 字段。发版时 `release.py` 会调用 `scripts/gen-unique-version.mjs`
+重算并写回，`npm run check` 同时校验有没有漏改；内置插件 `cdcp` / `cdcptools` / `cpl` 直接取这个值。
+
+依赖条件里的 `@` 后**同时接受 3 段式与纯数字**，两者等价（`cdcp@>=1.16.3:foo` ≡ `cdcp@>=101603:foo`），
+区间端点也一样：`demo@[1.16.0,1.17.0]:bar`、`demo@(1.16.3,):bar`；比较统一走 BigInt。
