@@ -30,6 +30,21 @@ const { parseId, tryParseId, tryParseRef, matchVersion, RESERVED_NS } = require(
 
 const CPL_VERSION = globalThis.__DS_CB_VERSION__
   || (() => { try { return require('../../package.json').version; } catch { return '0.0.0'; } })();
+
+/**
+ * 唯一版本号（uniqueVersion）：unsigned long long，随应用版本单调递增。
+ * 规则 `MAJOR*1e9 + MINOR*1e6 + PATCH*1e3`，与语义版本一一对应：
+ *   1.16.3 → 1016003000、1.16.4 → 1016004000、1.20.0 → 1020000000、2.0.0 → 2000000000
+ * 每段最多 999；写进 package.json 的 `uniqueVersion` 由 scripts/gen-unique-version.mjs 生成，
+ * 发版时 release.py 自动调用，运行时也用同一函数兜底，避免忘记改。
+ */
+function uniqueVersionOf(version) {
+  const m = String(version || '').match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return '1';
+  const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (![maj, min, pat].every((n) => Number.isSafeInteger(n) && n >= 0 && n <= 999)) return '1';
+  return String(maj * 1000000000 + min * 1000000 + pat * 1000);
+}
 const DEFAULT_HOOK_TIMEOUT = 5000;
 const DEFAULT_SCRIPT_TIMEOUT = 10000;
 const BREAKER_THRESHOLD = 5;
@@ -105,6 +120,8 @@ function createCpl(opts = {}) {
   const allowScripts = opts.allowScripts !== false;
   const scopeKey = String(opts.scopeKey || '');
   const version = opts.version || CPL_VERSION;
+  /* 唯一版本号：显式传入优先（便携版从 package.json 注入），否则由 version 派生 */
+  const uniqueVersion = String(opts.uniqueVersion || uniqueVersionOf(version));
 
   const cplDir = path.join(dataDir, 'cpl');
   const pluginsDir = path.join(cplDir, 'plugins');
@@ -648,10 +665,11 @@ function createCpl(opts = {}) {
      * 对它们换成能说明真实状态的说法。 */
     if (meta.builtin) {
       const mine = registry.stats().byPlugin[meta.ns]?.tools || 0;
+      const shown = meta.version || meta.uniqueVersion;
       logLine('info', meta.ns, [mine
-        ? `内置插件已加载 v${meta.uniqueVersion}（${mine} 个工具在册）`
-        : `内置插件已加载 v${meta.uniqueVersion}（运行时，不提供工具）`]);
-    } else logLine('info', meta.ns, [`已加载 v${meta.uniqueVersion}（${rt.methods.length} 方法 / ${rt.scripts.length} 脚本）`]);
+        ? `内置插件已加载 v${shown}（${mine} 个工具在册）`
+        : `内置插件已加载 v${shown}（运行时，不提供工具）`]);
+    } else logLine('info', meta.ns, [`已加载 v${meta.version || meta.uniqueVersion}（${rt.methods.length} 方法 / ${rt.scripts.length} 脚本）`]);
   }
 
   function unloadPlugin(rt, opt = {}) {
@@ -1100,6 +1118,7 @@ function createCpl(opts = {}) {
 
   const api = {
     version,
+    uniqueVersion,
     mode,
     scopeKey,
     dataDir,
@@ -1125,7 +1144,7 @@ function createCpl(opts = {}) {
   const SELF_SPEC = {
     ns: 'cpl',
     name: 'CPL 加载器',
-    uniqueVersion: 1,
+    uniqueVersion,
     version,
     description: '扩展加载器本体：ID 体系（namespace@版本条件:方法名）、注册表与冲突仲裁、hook 分发、js / py 沙箱、插件生命周期。',
     /* 加载器就是这 11 项能力的实现方，对它来说全量声明是真实的 */
@@ -1148,4 +1167,4 @@ function createCpl(opts = {}) {
   return api;
 }
 
-module.exports = { createCpl, CPL_VERSION, withTimeout, resolveArgs };
+module.exports = { createCpl, CPL_VERSION, uniqueVersionOf, withTimeout, resolveArgs };

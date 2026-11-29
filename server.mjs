@@ -59,8 +59,11 @@ function log(...a) {
 
 // 版本号以服务端 package.json 为唯一真源；前端不再硬编码，统一通过 /api/version 读取。
 let APP_VERSION = '';
+let APP_UNIQUE_VERSION = '';
 try {
-  APP_VERSION = String(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || '');
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+  APP_VERSION = String(pkg.version || '');
+  APP_UNIQUE_VERSION = pkg.uniqueVersion === undefined ? '' : String(pkg.uniqueVersion);
 } catch (e) {
   log('[警告] 读取 package.json 版本号失败：' + e.message);
 }
@@ -119,6 +122,7 @@ function openBrowser(url) {
 const cpl = createCpl({
   dataDir: DATA_DIR,
   version: APP_VERSION,   // 读不到 package.json 时为空串，不再写死版本号
+  uniqueVersion: APP_UNIQUE_VERSION,   // 由 scripts/gen-unique-version.mjs 随发版生成；为空时 cpl 自己按 version 派生
   mode: 'local',
   log,
   host: {
