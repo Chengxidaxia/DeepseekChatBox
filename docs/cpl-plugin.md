@@ -1,6 +1,6 @@
 # CPL 插件开发指南
 
-> 适用于 DeepSeek ChatBox v1.16.4。CPL（ChatBox Plugin Loader）是内置的扩展加载器，
+> 适用于 DeepSeek ChatBox v1.16.5。CPL（ChatBox Plugin Loader）是内置的扩展加载器，
 > 支持 `json` / `js` / `py` 三种插件写法，插件以 zip 安装，可启停、卸载、热重载。
 
 ## 目录结构
