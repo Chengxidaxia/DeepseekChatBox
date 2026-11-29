@@ -79,6 +79,10 @@ const CPL_MODS = {
   /* python 运行时：内含 cdcp 包的 Python 源码字符串（里面全是 import 语句），
    * 内联时不做 ESM 检查，见 CPL_ESM_EXEMPT。 */
   pyruntime: 'server/cpl/pyruntime.cjs',
+  /* js / ts 运行时与 lua/ruby 运行时：cpl.cjs 在启动时 require，缺一个 exe 就起不来 */
+  jsruntime: 'server/cpl/jsruntime.cjs',
+  tsruntime: 'server/cpl/tsruntime.cjs',
+  langs: 'server/cpl/langs.cjs',
   'tools.plugin': 'server/cpl/builtin/tools.plugin.cjs',
   /* 内置工具集：tools.plugin.cjs 里 require('./tools/index.cjs')，
    * loader 按 basename 取 id，所以键名必须是 index。 */
