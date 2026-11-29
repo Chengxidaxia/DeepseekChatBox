@@ -6,7 +6,7 @@
  *   data.json      清单
  *   assets/        素材
  *   contents/      方法定义（*.json）
- *   scripts/       代码（*.js / *.py）
+ *   scripts/       代码（*.ts / *.js / *.py / *.lua / *.rb）
  *   fav.png        图标
  */
 
@@ -152,9 +152,33 @@ function parsePackage(fileMap, opt = {}) {
       continue;
     }
 
+    /* scripts/ 根下的是入口脚本；子目录里的按模块处理，只被 import，不自动执行。
+     * 这样 ts 工程把工具函数放 scripts/lib/ 就不会出现"模块被当入口跑一遍"的副作用。 */
+    const isEntry = !path.slice('scripts/'.length).includes('/');
+
     if (lower.startsWith('scripts/') && (lower.endsWith('.js') || lower.endsWith('.cjs') || lower.endsWith('.mjs'))) {
       if (buf.length > MAX_SCRIPT_BYTES) fail(`脚本过大（>2MB）：${path}`);
-      scripts.push({ lang: 'js', path, code: buf.toString('utf8') });
+      scripts.push({ lang: 'js', path, code: buf.toString('utf8'), entry: isEntry });
+      continue;
+    }
+
+    if (lower.startsWith('scripts/') && (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts'))) {
+      // .d.ts 只是给编辑器/tsc 看的声明，不进运行时
+      if (/\.d\.(?:ts|mts|cts)$/i.test(lower)) continue;
+      if (buf.length > MAX_SCRIPT_BYTES) fail(`脚本过大（>2MB）：${path}`);
+      scripts.push({ lang: 'ts', path, code: buf.toString('utf8'), entry: isEntry });
+      continue;
+    }
+
+    if (lower.startsWith('scripts/') && lower.endsWith('.lua')) {
+      if (buf.length > MAX_SCRIPT_BYTES) fail(`脚本过大（>2MB）：${path}`);
+      scripts.push({ lang: 'lua', path, code: buf.toString('utf8'), entry: isEntry });
+      continue;
+    }
+
+    if (lower.startsWith('scripts/') && lower.endsWith('.rb')) {
+      if (buf.length > MAX_SCRIPT_BYTES) fail(`脚本过大（>2MB）：${path}`);
+      scripts.push({ lang: 'ruby', path, code: buf.toString('utf8'), entry: isEntry });
       continue;
     }
 

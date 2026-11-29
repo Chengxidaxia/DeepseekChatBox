@@ -26,6 +26,9 @@ const { parsePackage } = require('./package.cjs');
 const { readZip, toFileMap } = require('./zip.cjs');
 const { createApiBridge } = require('./api.cjs');
 const { PyWorker, probePython, ensureRuntime } = require('./pyruntime.cjs');
+const { createJsCdcp, ensureJsRuntime } = require('./jsruntime.cjs');
+const { transpileTs, esmToCjs, isTsPath, isTsDecl } = require('./tsruntime.cjs');
+const { LangWorker, probeLang, LANGS } = require('./langs.cjs');
 const { HOOK_MAP, API_MAP, HOOK_SPECS, API_SPECS, JSON_HOOKS, JSON_APIS } = require('./catalog.cjs');
 const { parseId, tryParseId, tryParseRef, matchVersion, RESERVED_NS } = require('./ids.cjs');
 
@@ -354,11 +357,117 @@ function createCpl(opts = {}) {
     return String(dotted).split('.').reduce((o, k) => (o == null ? undefined : o[k]), bridge);
   }
 
-  /* ---------------------------- 插件加载：js ---------------------------- */
+  /* ---------------------------- 插件加载：js / ts ---------------------------- */
+
+  const SANDBOX_MODULES = ['crypto', 'path', 'url', 'querystring', 'buffer', 'util', 'zlib'];
+
+  /**
+   * 插件内的模块加载器。
+   * 支持三种 spec：
+   *   - 相对路径 `./lib/util`、`../shared/x.js`：只允许落在插件目录内，自动补 .ts/.js/.json
+   *   - 内置白名单 `node:crypto` 等
+   *   - `cdcp`：返回绑定当前插件的 cdcp 实例
+   * TS 文件在这里现转译，和入口脚本走同一条路。
+   */
+  function createModuleLoader(rt, getCtx, getFile) {
+    const root = path.resolve(rt.dir);
+    const cache = rt.moduleCache || (rt.moduleCache = new Map());
+
+    const inside = (abs) => {
+      const rel = path.relative(root, abs);
+      return rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+
+    const resolveSpec = (fromFile, spec) => {
+      const base = path.resolve(path.dirname(fromFile), spec);
+      const tries = [];
+      const ext = path.extname(base).toLowerCase();
+      if (ext) {
+        tries.push(base);
+        // TS 工程里常写 './util.js'，但源文件是 util.ts
+        if (['.js', '.mjs', '.cjs'].includes(ext)) {
+          const stem = base.slice(0, -ext.length);
+          tries.push(stem + '.ts', stem + '.mts', stem + '.cts');
+        }
+      } else {
+        for (const e of ['.ts', '.js', '.cjs', '.mjs', '.json']) tries.push(base + e);
+        for (const e of ['.ts', '.js', '.cjs', '.mjs']) tries.push(path.join(base, 'index' + e));
+      }
+      for (const p of tries) {
+        if (!inside(p)) continue;
+        try { if (fs.statSync(p).isFile()) return p; } catch { /* 不存在就试下一个 */ }
+      }
+      return null;
+    };
+
+    const makeRequire = (fromFile) => (spec) => {
+      const name = String(spec || '');
+      if (name === 'cdcp') return rt.cdcpLib || (rt.cdcpLib = buildCdcp(rt));
+      if (name.startsWith('.') || path.isAbsolute(name)) {
+        const abs = resolveSpec(fromFile, name);
+        if (!abs) throw new Error(`找不到模块 '${name}'（从 ${path.relative(root, fromFile)} 引用）`);
+        return loadModule(abs);
+      }
+      const bare = name.startsWith('node:') ? name.slice(5) : name;
+      if (SANDBOX_MODULES.includes(bare)) return require(bare);
+      throw new Error(`插件沙箱不提供 require('${name}')，请用插件 API（cdcp.kv / cdcp.net …）`);
+    };
+
+    const loadModule = (abs) => {
+      const hit = cache.get(abs);
+      if (hit) return hit.exports;
+      const rel = path.relative(root, abs);
+      if (isTsDecl(rel)) throw new Error(`不能 require 类型声明文件：${rel}`);
+
+      const src = fs.readFileSync(abs, 'utf8');
+      const module = { exports: {}, id: abs, filename: abs, loaded: false };
+      cache.set(abs, module);
+
+      try {
+        if (abs.toLowerCase().endsWith('.json')) {
+          module.exports = JSON.parse(src);
+          module.loaded = true;
+          return module.exports;
+        }
+        const code = isTsPath(abs) ? transpileTs(src, rel) : src;
+        const wrapped = `(function (exports, require, module, __filename, __dirname) {\n"use strict";\n${code}\n})`;
+        const fn = new vm.Script(wrapped, { filename: `${rt.meta.ns}/${rel}` }).runInContext(getCtx());
+        fn.call(module.exports, module.exports, makeRequire(abs), module, abs, path.dirname(abs));
+        module.loaded = true;
+        return module.exports;
+      } catch (e) {
+        cache.delete(abs);
+        throw new Error(`${rel} 加载失败：${e.message}`);
+      }
+    };
+
+    return makeRequire;
+  }
+
+  /** 绑定当前插件的 cdcp 实例（js / ts 共用） */
+  function buildCdcp(rt) {
+    const { meta } = rt;
+    const bag = rt.cdcpBag || (rt.cdcpBag = { hooks: [], tools: [], apis: [], ui: [] });
+    return createJsCdcp({
+      api: rt.api,
+      plugin: { ns: meta.ns, name: meta.name, version: meta.version, uniqueVersion: meta.uniqueVersion },
+      assertVersion: (check) => {
+        const p = tryParseId(String(check), { selfNs: meta.ns });
+        return Boolean(p) && matchVersion(p, meta);
+      },
+      register: (b) => registerCdcpBag(rt, b),
+    });
+  }
 
   function makeSandbox(rt) {
     const { meta } = rt;
     const cdcp = rt.api;
+    rt.cdcpBag = rt.cdcpBag || { hooks: [], tools: [], apis: [], ui: [] };
+
+    let ctx = null;
+    let currentFile = path.join(path.resolve(rt.dir), 'scripts', '__entry__.js');
+    const requireFrom = createModuleLoader(rt, () => ctx, () => currentFile);
+
     const sandbox = {
       cdcp,
       console: {
@@ -370,31 +479,118 @@ function createCpl(opts = {}) {
       },
       module: { exports: {} },
       exports: {},
-      require: (mod) => {
-        const allowed = ['crypto', 'path', 'url', 'querystring', 'buffer', 'util', 'zlib'];
-        if (allowed.includes(mod)) return require(mod);
-        throw new Error(`插件沙箱不提供 require('${mod}')，请用插件 API（api.*）能力`);
-      },
+      require: (mod) => requireFrom(currentFile)(mod),
+      /* ESM default 互操作：`import x from 'm'` 转成 require 后走这里 */
+      __cpl_default: (m) => (m && m.__esModule ? m.default : m),
+      __cpl_import: (mod) => requireFrom(currentFile)(mod),
       setTimeout, clearTimeout, setInterval, clearInterval,
       Buffer, URL, URLSearchParams, TextEncoder, TextDecoder,
       process: { platform: process.platform, arch: process.arch, version: process.version, env: {} },
       __plugin: { ns: meta.ns, version: meta.uniqueVersion },
     };
     sandbox.globalThis = sandbox;
-    return vm.createContext(sandbox, { name: `cpl:${meta.ns}` });
+    ctx = vm.createContext(sandbox, { name: `cpl:${meta.ns}` });
+    /* 当前执行的脚本，require('./x') 以它为基准解析 */
+    rt.setScriptFile = (p) => { currentFile = path.resolve(rt.dir, p); };
+    return ctx;
+  }
+
+  /** 把 cdcp 交出的注册项登记进注册表（js/ts 在进程内，handler 直接是函数）
+   *  cdcp 侧按游标增量交出，所以这里不需要再去重。 */
+  function registerCdcpBag(rt, incoming) {
+    const { meta } = rt;
+    const bag = incoming || rt.cdcpBag;
+    if (!bag) return;
+
+    for (const h of bag.hooks) {
+      if (!h || !h.hook) continue;
+      const hookId = h.id || h.hook;
+      const r = registry.registerHook({
+        ns: meta.ns, id: hookId, hook: h.hook, plugin: meta.ns,
+        before: h.before, after: h.after,
+        handler: async (ctx) => {
+          const out = await withTimeout(
+            Promise.resolve(h.fn(safeCtx(ctx))),
+            DEFAULT_SCRIPT_TIMEOUT, `hook ${hookId}`,
+          );
+          return out && typeof out === 'object' ? out : null;
+        },
+      });
+      if (!r || r.ok === false) logLine('warn', meta.ns, [`hook ${hookId} 注册失败：${r && r.reason}`]);
+    }
+
+    for (const t of bag.tools) {
+      if (!t || !t.name) continue;
+      const r = registry.registerTool({
+        ns: meta.ns,
+        id: t.name,
+        def: {
+          type: 'function',
+          function: {
+            name: t.name,
+            description: t.description || '',
+            parameters: t.parameters || { type: 'object', properties: {}, additionalProperties: false },
+          },
+        },
+        handler: async (args) => asToolResult(await withTimeout(
+          Promise.resolve(t.fn(args || {})), DEFAULT_SCRIPT_TIMEOUT, `工具 ${t.name}`,
+        )),
+        plugin: meta.ns,
+        version: meta.version,
+        uniqueVersion: meta.uniqueVersion,
+      });
+      if (!r || r.ok === false) logLine('warn', meta.ns, [`工具 ${t.name} 注册失败：${r && r.reason}`]);
+    }
+
+    for (const a of bag.apis) {
+      if (!a || !a.id) continue;
+      registry.registerApi({
+        ns: meta.ns, id: a.id, plugin: meta.ns,
+        description: a.description || '',
+        version: meta.version, uniqueVersion: meta.uniqueVersion,
+        fn: (...args) => a.fn(...args),
+      });
+    }
+
+    for (const u of bag.ui) {
+      if (!u || !u.slot) continue;
+      pushUi({ ...u, plugin: meta.ns });
+    }
   }
 
   async function runJsScripts(rt) {
     const { scripts, meta } = rt;
+    try { ensureJsRuntime(dataDir, (m) => logLine('info', 'js', [m])); }
+    catch (e) { logLine('warn', meta.ns, ['js 运行时落盘失败：' + e.message]); }
     const ctx = makeSandbox(rt);
     for (const s of scripts) {
-      const wrapped = `(function(){ "use strict";\n${s.code}\n})()`;
+      rt.setScriptFile(s.path);
+      const isTs = s.lang === 'ts' || isTsPath(s.path);
+      let code;
+      try {
+        code = isTs ? transpileTs(s.code, `${meta.ns}/${s.path}`) : String(s.code || '');
+      } catch (e) {
+        throw new Error(e.message);
+      }
+
+      const compile = (src) => new vm.Script(`(function(){ "use strict";\n${src}\n})()`, { filename: `${meta.ns}/${s.path}` });
       let script;
       try {
-        script = new vm.Script(wrapped, { filename: `${meta.ns}/${s.path}` });
+        script = compile(code);
       } catch (e) {
-        throw new Error(`${s.path} 语法错误：${e.message}`);
+        /* .js 里写了 ESM 语法：不强行要求改写法，就地转一次 CJS 再编译 */
+        if (!isTs && /Cannot use import statement|Unexpected token 'export/.test(e.message)) {
+          code = esmToCjs(code, `${meta.ns}/${s.path}`);
+          try {
+            script = compile(code);
+          } catch (e2) {
+            throw new Error(`${s.path} 语法错误：${e2.message}`);
+          }
+        } else {
+          throw new Error(`${s.path} 语法错误：${e.message}`);
+        }
       }
+
       let ret;
       try {
         ret = script.runInContext(ctx, { timeout: DEFAULT_SCRIPT_TIMEOUT });
@@ -414,11 +610,17 @@ function createCpl(opts = {}) {
       ctx.module.exports = {};
       ctx.exports = ctx.module.exports;
     }
+    // cdcp.run() 是推荐写法；忘了调也在这里兜一次（增量交出，不会重复登记）
+    if (rt.cdcpLib) {
+      try { rt.cdcpLib.run(); } catch (e) { logLine('warn', meta.ns, ['cdcp.run 兜底失败：' + e.message]); }
+    }
   }
 
   /* ---------------------------- 插件加载：py ---------------------------- */
 
   const pyWorkers = new Map();   // ns -> PyWorker（长驻子进程）
+  /** 脚本运行时回报的列表可能是 null / {}（Lua 空 table 编码成对象），统一成数组 */
+  const arr = (v) => (Array.isArray(v) ? v : []);
   /** 脚本里有 cdcp 模块的导入语句就走 cdcp 双向协议，否则按一次性脚本处理 */
   const CDCP_IMPORT_RE = /(^|\n)[ \t]*(?:import[ \t]+cdcp\b|from[ \t]+cdcp(?:\.|[ \t]+import))/;
 
@@ -531,7 +733,7 @@ function createCpl(opts = {}) {
       if (!r || r.ok === false) logLine('warn', meta.ns, [`hook ${hookId} 注册失败：${r && r.reason}`]);
     }
 
-    for (const t of ready.tools || []) {
+    for (const t of arr(ready.tools)) {
       if (!t || !t.name) continue;
       const r = registry.registerTool({
         ns: meta.ns, id: t.name,
@@ -551,7 +753,7 @@ function createCpl(opts = {}) {
       if (!r || r.ok === false) logLine('warn', meta.ns, [`工具 ${t.name} 注册失败：${r && r.reason}`]);
     }
 
-    for (const a of ready.apis || []) {
+    for (const a of arr(ready.apis)) {
       if (!a || !a.id) continue;
       registry.registerApi({
         ns: meta.ns, id: a.id, plugin: meta.ns,
@@ -561,7 +763,7 @@ function createCpl(opts = {}) {
       });
     }
 
-    for (const u of ready.ui || []) {
+    for (const u of arr(ready.ui)) {
       if (!u || !u.slot) continue;
       pushUi({ ...u, plugin: meta.ns });
     }
@@ -631,6 +833,122 @@ function createCpl(opts = {}) {
         }
       }
     }
+  }
+
+  /* ------------------------ 插件加载：lua / ruby ------------------------ */
+
+  const langWorkers = new Map(); // ns -> Map(lang -> LangWorker)
+
+  /** 配置里指定的解释器路径（空 = 自动探测候选命令） */
+  function configuredLangPath(lang) {
+    try {
+      if (typeof opts.getLangPath === 'function') return String(opts.getLangPath(lang) || '').trim();
+    } catch { /* 读设置失败当作没配 */ }
+    return '';
+  }
+
+  /** scripts/ 根下的入口脚本；一个都没有时退化为全部（兼容老布局） */
+  function entryScripts(rt, lang) {
+    const all = rt.scripts.filter((s) => s.lang === lang);
+    const entries = all.filter((s) => s.entry !== false);
+    return entries.length ? entries : all;
+  }
+
+  async function runLangScripts(rt, lang, scripts) {
+    const { meta } = rt;
+    const spec = LANGS[lang];
+    if (!spec) throw new Error(`未知脚本语言：${lang}`);
+
+    const info = probeLang(lang, configuredLangPath(lang));
+    if (!info.ok) {
+      throw new Error(`找不到可用的 ${spec.label}：${info.error || '未安装'}（装好后加入 PATH，或在设置里指定解释器路径）`);
+    }
+
+    const worker = new LangWorker({
+      lang,
+      bin: info.path || info.bin,
+      dataDir,
+      pluginDir: rt.dir,
+      scripts: scripts.map((s) => s.path),
+      meta,
+      callBridge: (m, a) => bridgeCall(rt, m, a),
+      log: (level, text) => logLine(level, meta.ns, [text]),
+    });
+    worker.start();
+
+    let ready;
+    try {
+      ready = await worker.ready;
+    } catch (e) {
+      worker.kill();
+      logLine('error', meta.ns, [e.message]);
+      throw new Error(`${spec.label} 插件初始化失败：${String(e.message).split('\n')[0]}`);
+    }
+
+    let byNs = langWorkers.get(meta.ns);
+    if (!byNs) langWorkers.set(meta.ns, (byNs = new Map()));
+    byNs.set(lang, worker);
+
+    for (const h of arr(ready.hooks)) {
+      if (!h || !h.hook) continue;
+      const hookId = h.id || h.hook;
+      const r = registry.registerHook({
+        ns: meta.ns, id: hookId, hook: h.hook, plugin: meta.ns,
+        before: h.before, after: h.after,
+        handler: async (ctx) => {
+          const res = await worker.request('hook', { name: hookId, hook: h.hook, ctx: safeCtx(ctx) }, DEFAULT_HOOK_TIMEOUT);
+          return res && typeof res === 'object' ? res : null;
+        },
+      });
+      if (!r || r.ok === false) logLine('warn', meta.ns, [`hook ${hookId} 注册失败：${r && r.reason}`]);
+    }
+
+    for (const t of arr(ready.tools)) {
+      if (!t || !t.name) continue;
+      const r = registry.registerTool({
+        ns: meta.ns, id: t.name,
+        def: {
+          type: 'function',
+          function: {
+            name: t.name,
+            description: t.description || '',
+            parameters: t.parameters || { type: 'object', properties: {}, additionalProperties: false },
+          },
+        },
+        handler: async (args) => asToolResult(await worker.request('tool', { name: t.name, args: args || {} })),
+        plugin: meta.ns,
+        version: meta.version,
+        uniqueVersion: meta.uniqueVersion,
+      });
+      if (!r || r.ok === false) logLine('warn', meta.ns, [`工具 ${t.name} 注册失败：${r && r.reason}`]);
+    }
+
+    for (const a of arr(ready.apis)) {
+      if (!a || !a.id) continue;
+      registry.registerApi({
+        ns: meta.ns, id: a.id, plugin: meta.ns,
+        description: a.description || '',
+        version: meta.version, uniqueVersion: meta.uniqueVersion,
+        fn: async (...args) => worker.request('api', { name: a.id, args }),
+      });
+    }
+
+    for (const u of arr(ready.ui)) {
+      if (!u || !u.slot) continue;
+      pushUi({ ...u, plugin: meta.ns });
+    }
+
+    logLine('info', meta.ns, [
+      `${spec.label} 插件已就绪（${arr(ready.hooks).length} hook / ${arr(ready.tools).length} 工具`
+      + `${arr(ready.apis).length ? ` / ${arr(ready.apis).length} API` : ''}）· ${info.version}`,
+    ]);
+  }
+
+  function killLangWorkers(ns) {
+    const byNs = langWorkers.get(ns);
+    if (!byNs) return;
+    for (const [, w] of byNs) { try { w.kill(); } catch { /* ignore */ } }
+    langWorkers.delete(ns);
   }
 
   function safeCtx(ctx) {
@@ -794,14 +1112,24 @@ function createCpl(opts = {}) {
     await emit('cpl.before_load', { plugin: meta });
     rt.api = createApiBridge({ cpl: api, plugin: rt });
     rt.hostFacade = { log: rt.api.log, util: rt.api.util };
+    /* 重新加载要重放全部注册，所以实例与模块缓存都必须是新的 */
+    rt.cdcpLib = null;
+    rt.moduleCache = new Map();
 
     if (rt.methods.length) bindJsonMethods(rt);
     if (rt.scripts.length) {
-      if (!allowScripts) throw new Error('当前模式不允许运行 js/py 插件（云端仅支持 json 插件）');
-      const js = rt.scripts.filter((s) => s.lang === 'js');
+      if (!allowScripts) throw new Error('当前模式不允许运行 js/ts/py 插件（云端仅支持 json 插件）');
+      let js = rt.scripts.filter((s) => s.lang === 'js' || s.lang === 'ts');
+      /* 只有 scripts/ 根下的是入口；一个入口都没有时才退化为全部执行（兼容老插件布局） */
+      const entries = js.filter((s) => s.entry !== false);
+      if (entries.length) js = entries;
       const py = rt.scripts.filter((s) => s.lang === 'py');
       if (js.length) await runJsScripts(rt);
       if (py.length) await runPyScripts(rt);
+      const lua = entryScripts(rt, 'lua');
+      if (lua.length) await runLangScripts(rt, 'lua', lua);
+      const rb = entryScripts(rt, 'ruby');
+      if (rb.length) await runLangScripts(rt, 'ruby', rb);
     }
 
     rt.status = 'enabled';
@@ -828,6 +1156,7 @@ function createCpl(opts = {}) {
       try { w.kill(); } catch { /* ignore */ }
       pyWorkers.delete(meta.ns);
     }
+    killLangWorkers(meta.ns);
     registry.unregisterByPlugin(meta.ns);
     for (let i = uiExt.length - 1; i >= 0; i--) if (uiExt[i].plugin === meta.ns) uiExt.splice(i, 1);
     // keepEnabled：级联停止（前置被禁用）时用，用户并没想关掉这个插件，
@@ -841,6 +1170,7 @@ function createCpl(opts = {}) {
     // 重载前先回收所有 python 子进程，避免每次重载多一个常驻进程
     for (const [, w] of pyWorkers) { try { w.kill(); } catch { /* ignore */ } }
     pyWorkers.clear();
+    for (const ns of [...langWorkers.keys()]) killLangWorkers(ns);
     // 清空用户插件注册（保留 builtin）
     for (const [k, t] of [...registry.tools]) if (!t.builtin) registry.tools.delete(k);
     for (const [k, list] of [...registry.hooks]) {
@@ -877,7 +1207,8 @@ function createCpl(opts = {}) {
       } catch (e) {
         rt.status = 'error';
         rt.error = e.message;
-        logLine('error', rt.meta.ns, [e.message]);
+        /* 加载失败的堆栈对排查很关键（哪一行、哪个脚本），只记 message 等于没有信息 */
+        logLine('error', rt.meta.ns, [e.stack ? String(e.stack).split('\n').slice(0, 3).join(' | ') : e.message]);
       }
     }
     return { loaded, blocked: blocked.size, problems };
@@ -1176,6 +1507,9 @@ function createCpl(opts = {}) {
     plugins.set(meta.ns, rt);
     rt.api = createApiBridge({ cpl: api, plugin: rt });
     rt.hostFacade = { log: rt.api.log, util: rt.api.util };
+    /* 重新加载要重放全部注册，所以实例与模块缓存都必须是新的 */
+    rt.cdcpLib = null;
+    rt.moduleCache = new Map();
     if (rt.methods.length) bindJsonMethods(rt);
     return rt;
   }
@@ -1295,6 +1629,11 @@ function createCpl(opts = {}) {
     pythonStatus: () => {
       const info = findPython(true);
       return { ...info, configured: configuredPython(), workers: [...pyWorkers.keys()] };
+    },
+    langStatus: () => {
+      const workers = [];
+      for (const [ns, byLang] of langWorkers) for (const [lang] of byLang) workers.push({ ns, lang });
+      return { workers };
     },
     // 内部缓存访问（api.cjs 用）
     _kvCacheFor, _cfgCacheFor,
