@@ -17,6 +17,29 @@ const LEVELS = { trace: 10, debug: 20, info: 30, warn: 40, error: 50 };
 const LABEL = { trace: 'TRACE', debug: 'DEBUG', info: 'INFO ', warn: 'WARN ', error: 'ERROR' };
 const MAX_ARG = 2000;
 
+/* ANSI 配色：只用于窗口，文件永远是纯文本 */
+const C = {
+  reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m',
+  gray: '\x1b[90m', red: '\x1b[31m', green: '\x1b[32m', yellow: '\x1b[33m',
+  blue: '\x1b[34m', magenta: '\x1b[35m', cyan: '\x1b[36m', white: '\x1b[97m',
+};
+const LEVEL_COLOR = { trace: 'gray', debug: 'cyan', info: 'green', warn: 'yellow', error: 'red' };
+const NS_COLOR = {
+  http: 'blue', lan: 'yellow', chat: 'magenta', upstream: 'magenta',
+  tool: 'cyan', sse: 'gray', store: 'gray', cpl: 'green', schedule: 'green',
+};
+
+/** 是否给窗口上色：always/never 强制，auto 看 TTY 与 NO_COLOR/FORCE_COLOR */
+function shouldColor(mode) {
+  if (mode === 'never') return false;
+  if (mode === 'always') return true;
+  if (process.env.NO_COLOR) return false;
+  if (process.env.FORCE_COLOR === '1' || process.env.FORCE_COLOR === 'true') return true;
+  const out = process.stdout;
+  if (!out || !out.isTTY) return false;
+  try { return typeof out.hasColors === 'function' ? out.hasColors() : true; } catch { return false; }
+}
+
 function pad(n, w = 2) { return String(n).padStart(w, '0'); }
 
 function stamp() {
@@ -43,10 +66,11 @@ function fmtArg(v) {
   return s.length > MAX_ARG ? s.slice(0, MAX_ARG) + `…(+${s.length - MAX_ARG})` : s;
 }
 
-function createLogger({ dir = '', level = 'info', fileLevel = 'trace', echo = true } = {}) {
+function createLogger({ dir = '', level = 'info', fileLevel = 'trace', echo = true, color = 'auto' } = {}) {
   let fileDir = dir;
   let winLevel = LEVELS[level] || LEVELS.info;
   let fileLvl = LEVELS[fileLevel] || LEVELS.trace;
+  let useColor = shouldColor(color);
   let lastErrAt = 0;
   let dirReady = false;
 
@@ -70,11 +94,29 @@ function createLogger({ dir = '', level = 'info', fileLevel = 'trace', echo = tr
     }
   }
 
+  /** 给已生成的一行上色：时间压暗、级别按级、模块标签按模块（不用正则，避免转义问题） */
+  function paint(plain, levelName) {
+    const text = String(plain);
+    const lvC = C[LEVEL_COLOR[levelName]] || '';
+    const lb = text.indexOf('[');
+    const rb = text.indexOf(']', lb);
+    if (lb < 0 || rb < 0) return text;
+    const head = C.dim + text.slice(0, lb) + C.reset;   // 含时间后的空格，避免挤在一起
+    const lv = lvC + text.slice(lb, rb + 1) + C.reset;
+    const rest = text.slice(rb + 1);
+    const m = rest.match(/^\s*\[([a-z]+)\]/);
+    const painted = (m && NS_COLOR[m[1]])
+      ? rest.replace('[' + m[1] + ']', C[NS_COLOR[m[1]]] + '[' + m[1] + ']' + C.reset)
+      : rest;
+    return head + lv + painted;
+  }
+
   function emit(levelName, ns, args) {
     const n = LEVELS[levelName] || 0;
-    const text = line(levelName, ns, args);
-    if (n >= fileLvl) toFile(text, levelName);
+    const plain = line(levelName, ns, args);
+    if (n >= fileLvl) toFile(plain, levelName);
     if (!echo || n < winLevel) return;
+    const text = useColor ? paint(plain, levelName) : plain;
     const fn = levelName === 'error' ? console.error : levelName === 'warn' ? console.warn : console.log;
     fn(text);
   }
@@ -92,6 +134,8 @@ function createLogger({ dir = '', level = 'info', fileLevel = 'trace', echo = tr
       return c;
     },
     setLevel(name) { if (LEVELS[name]) winLevel = LEVELS[name]; },
+    setColor(mode) { useColor = shouldColor(mode); },
+    get color() { return useColor; },
     setFileLevel(name) { if (LEVELS[name]) fileLvl = LEVELS[name]; },
     setDir(d) { fileDir = d || ''; dirReady = false; },
     get dir() { return fileDir; },

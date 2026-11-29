@@ -536,7 +536,10 @@ const MOCK_MODELS = {
 /* -------------------------------- 路由 -------------------------------- */
 const _logMod = globalThis.__CPL_LOG || require('../server/log.cjs');
 const LOG_LEVEL = String(argVal('--log-level') || process.env.LOG_LEVEL || 'info');
-const seaLogger = _logMod.createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL });
+const COLOR_MODE = process.argv.includes('--no-color')
+  ? 'never'
+  : String(argVal('--color') || process.env.COLOR || 'auto');
+const seaLogger = _logMod.createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL, color: COLOR_MODE });
 function seaLog(...args) { seaLogger.info(...args); }
 function seaDebug(...args) { seaLogger.debug(...args); }
 function seaTrace(...args) { seaLogger.trace(...args); }

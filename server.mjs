@@ -62,7 +62,11 @@ function logStamp() {
 /* ---------------- 日志：文件记全量，窗口按级别 ---------------- */
 const { createLogger } = require('./server/log.cjs');
 const LOG_LEVEL = String(argVal('--log-level') || process.env.LOG_LEVEL || 'info');
-const logger = createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL });
+/* 颜色：--no-color / --color=always|never|auto，默认 auto（TTY 且支持才上色） */
+const COLOR_MODE = process.argv.includes('--no-color')
+  ? 'never'
+  : String(argVal('--color') || process.env.COLOR || 'auto');
+const logger = createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL, color: COLOR_MODE });
 function log(...a) { logger.info(...a); }
 function logDebug(...a) { logger.debug(...a); }
 function logTrace(...a) { logger.trace(...a); }

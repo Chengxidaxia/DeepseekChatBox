@@ -737,11 +737,22 @@ deepseek-chatbox/
 | `[store]` | 文件（debug） | 每次写盘的文件名与字节数、保存会话条数、改设置、备份 |
 | `[cpl]` `[schedule]` | info | 插件加载、定时任务 |
 
+**颜色**：窗口默认 `auto` —— 真终端才上色（Node 在 Windows TTY 上会自动开启 VT 处理，Win10/11 的
+cmd 与 Windows Terminal 都支持），重定向到文件或管道时自动关掉；日志文件永远是纯文本。
+
+| 元素 | 颜色 |
+|---|---|
+| 时间 | 暗灰 |
+| `[DEBUG]` / `[INFO ]` / `[WARN ]` / `[ERROR]` | 青 / 绿 / 黄 / 红 |
+| `[http]` / `[chat]` / `[tool]` / `[lan]` / `[store]` | 蓝 / 品红 / 青 / 黄 / 灰 |
+
 用法：
 
 ```bash
 node server.mjs --log-level debug     # 窗口也看每轮请求、上游细节、写盘
 node server.mjs --log-level trace     # 窗口看全部（含静态资源、SSE 事件），很吵
+node server.mjs --no-color            # 关掉颜色（日志文件本来就没有颜色）
+node server.mjs --color=always        # 强制上色（管道里也要带 ANSI 时用）
 LOG_LEVEL=debug node server.mjs       # 同上，环境变量形式
 ```
 
