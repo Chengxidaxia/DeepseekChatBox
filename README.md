@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.17.0**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.17.1**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -626,6 +626,7 @@ Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续�
 | TS 类型声明 | v1.17.0 | 宿主生成 `cdcp/index.d.ts`，`import cdcp from 'cdcp'` 有补全；多文件相对导入自动补 `.ts` 并限制在插件目录内 |
 | Lua / Ruby 插件 | v1.17.0 | `scripts/*.lua` / `*.rb` 长驻子进程 + `cdcp` 库，注册 hook / 工具 / API；卸载自动回收进程 |
 | 脚本解释器可配置 | v1.17.0 | 设置 → 通用 → 脚本解释器：Python / Lua / Ruby 三行独立配置，留空自动探测；`/api/langs/probe`、`/api/langs/list` |
+| 便携版修复 | v1.17.1 | `portable/build.mjs` 的 CPL 内联清单补 `jsruntime` / `tsruntime` / `langs`，修 v1.17.0 便携版 exe 启动失败；打包时的 ESM 检测改为只认行首语句 |
 
 ---
 
