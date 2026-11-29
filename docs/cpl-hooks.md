@@ -6,17 +6,26 @@
 ## 用法
 
 ```js
-module.exports = {
-  hooks: {
-    // 返回对象 = 合并回 ctx；返回 false = 中断后续处理器
-    'message.before_send'(ctx) {
-      return { ctx: { ...ctx, content: ctx.content.trim() } };
-    },
-  },
+module.exports = function (api) {
+  api.hooks.register({
+    hook: 'message.before_send',
+    id: 'trim',
+    // 返回对象 = 合并回 ctx（仅「可改写」的 hook 吃返回值）
+    handler: (ctx) => ({ content: String(ctx.content || '').trim() }),
+  });
 };
 ```
 
-也可以用 `api.hooks.register({ id, handler })` 动态注册，`api.hooks.emit(id, ctx)` 主动触发。
+```json
+{
+  "id": "trim",
+  "actions": [{ "type": "message.before_send", "event": "ctx.set", "args": [{ "content": "{{content}}" }] }],
+  "before": [], "after": []
+}
+```
+
+json 插件用 `type` 指定 hook、`event` 指定动作；js / py 插件用 `api.hooks.register({ hook, id, handler })` 动态注册，
+`api.hooks.emit(id, ctx)` 主动触发。详见 [[JSON 插件参考]] 与 [[JS 插件]]。
 
 ## 消息（`message.*`，20 个）
 

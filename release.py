@@ -119,8 +119,8 @@ def bump(ver: str) -> None:
         write(pkg, n)
         print(OK, 'package.json')
 
-    # 唯一版本号（uniqueVersion）随 version 重新生成：定宽拼接 MAJOR 2 位 + MINOR 3 位 + PATCH 2 位，
-    # 1.16.3 → 0101603。插件依赖里写 cdcp@>=0101603:current_time 这种条件时靠它比较，
+    # 唯一版本号（uniqueVersion）随 version 重新生成：定宽拼接 MAJOR 1 位 + MINOR 3 位 + PATCH 2 位，
+    # 1.16.6 → 101606（主版本不补零）。插件依赖里写 cdcp@>=101606:current_time 这种条件时靠它比较，
     # 忘了改会让新版本「版本条件不满足」。
     gen_uv = os.path.join(ROOT, 'scripts', 'gen-unique-version.mjs')
     if os.path.exists(gen_uv):

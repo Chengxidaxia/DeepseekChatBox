@@ -1,20 +1,35 @@
 # CPL 插件开发指南
 
-> 适用于 DeepSeek ChatBox v1.16.5。CPL（ChatBox Plugin Loader）是内置的扩展加载器，
-> 支持 `json` / `js` / `py` 三种插件写法，插件以 zip 安装，可启停、卸载、热重载。
+> 适用于 DeepSeek ChatBox **v1.16.5**（uniqueVersion `101605`）。
+> CPL（ChatBox Plugin Loader）是内置的扩展加载器，插件以 **zip** 安装，可启停、卸载、热重载。
+> 一共三种写法：**json**（写在 `contents/`）、**js**（写在 `scripts/`）、**py**（写在 `scripts/`，可 `import cdcp`）。
 
-## 目录结构
+## 1. 插件包长什么样
 
 ```
 myplug/
-├─ data.json        清单：id / version / name / description / author / permissions / requires …
-├─ index.js         js 插件入口（json 插件可省略）
-└─ assets/          图标等静态资源（可选）
+├─ data.json              清单：id / version / name / permissions / requires …（**必需**）
+├─ contents/              方法定义，*.json —— json 插件的主体
+│  └─ trim.json
+├─ scripts/               代码：*.js 或 *.py
+│  ├─ main.js
+│  └─ main.py
+├─ assets/                静态资源（可选）
+└─ fav.png                图标（data.json 的 icon 默认就找它）
 ```
 
-打包成 zip 后，在 **插件页 → 安装插件** 里选中即可。
+只有 `data.json` 是必需的，其余按写法取舍：
 
-## data.json
+| 写法 | 需要的文件 | 能做什么 |
+| --- | --- | --- |
+| json | `data.json` + `contents/*.json` | 在 hook 上做声明式的改写 / 调 API，不写代码 |
+| js | `data.json` + `scripts/*.js` | 完整能力：注册工具、hook、API、UI，调用全部 147 个接口 |
+| py | `data.json` + `scripts/*.py` | 同 js（`import cdcp` 后拥有同一套接口），适合已有 Python 脚本 |
+| 混合 | 三者可同时存在 | json 方法与 js / py 脚本一起加载，注册表合并 |
+
+> 打包：把 `myplug/` 目录里的内容（不是外层目录）压成 zip，`data.json` 必须在 zip 根。然后在 **插件页 → 安装插件** 选中。
+
+## 2. `data.json`
 
 ```json
 {
@@ -23,7 +38,11 @@ myplug/
   "name": "示例插件",
   "description": "一句话说明这个插件做什么",
   "author": "you",
-  "permissions": ["tools", "kv"],
+  "homepage": "",
+  "license": "MIT",
+  "icon": "fav.png",
+  "keywords": ["示例", "翻译"],
+  "permissions": ["tools", "kv", "log"],
   "requires": ["cdcptools@>=1.16.0"],
   "loadAfter": ["translator"],
   "loadBefore": ["logger"],
@@ -36,92 +55,250 @@ myplug/
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `id` | 是 | 命名空间，`[a-z][a-z0-9_-]*`，不可与内置插件重名 |
-| `version` | 是 | 语义版本 `MAJOR.MINOR.PATCH`，版本条件按它逐段比较 |
-| `uniqueVersion` | 否 | 唯一版本号；省略时按 `version` 派生（插件页会标注「派生」） |
-| `name` / `description` / `author` | 否 | 展示用 |
-| `permissions` | 否 | 能力白名单，见「权限」 |
-| `requires` | 否 | 前置插件（硬依赖），不满足则不加载，并沿依赖链传递阻塞 |
-| `loadAfter` / `loadBefore` | 否 | 软顺序，对方不存在就忽略 |
-| `conflicts` | 否 | 冲突插件，同时启用会被拒绝 |
-| `config` | 否 | 配置项 schema，`api.config.get/set` 按它读写与重置 |
+| `id` | **是** | 插件命名空间，`[A-Za-z_][A-Za-z0-9_.-]*`；不能用保留名 `cdcp` / `cdcptools` / `cpl` |
+| `version` | **是**（与 `uniqueVersion` 至少一个） | 语义版本 `MAJOR.MINOR.PATCH`；版本条件按它逐段比较 |
+| `uniqueVersion` | 否 | 唯一版本号（纯数字）。省略时由 `version` 自动派生，插件页会标「派生」 |
+| `name` / `description` / `author` / `homepage` / `license` / `keywords` / `icon` | 否 | 展示用 |
+| `permissions` | 否 | 能力白名单，见「6. 权限」 |
+| `requires` | 否 | 硬依赖：没装 / 版本不满足 / 被禁用 → 本插件不加载，并沿依赖链传递阻塞 |
+| `loadAfter` / `loadBefore` | 否 | 软顺序偏好，对方不存在就忽略 |
+| `conflicts` | 否 | 声明冲突的插件名，同时启用会报冲突 |
+| `config` | 否 | 配置项 schema，`api.config.get/set` 的默认值来源 |
 
-## 三种写法
+`uniqueVersion` 的算法（**不要手算**，让程序生成）：`MAJOR` 1 位 + `MINOR` 3 位 + `PATCH` 2 位，逐段补零拼接：
+`1.16.6 → 1 016 06 → 101606`、`1.2.0 → 100200`、`2.0.0 → 200000`。
 
-### js（能力最全）
+## 3. `contents/*.json` —— 方法定义
 
-```js
-module.exports = {
-  async onLoad(api) {
-    api.tools.register({
-      name: 'word_count',
-      description: '统计文本词数',
-      parameters: {
-        type: 'object',
-        properties: { text: { type: 'string', description: '要统计的文本' } },
-        required: ['text'],
-      },
-      async handler({ text }) {
-        const n = String(text || '').trim().split(/\s+/).filter(Boolean).length;
-        return { ok: true, text: `共 ${n} 个词`, data: { words: n } };
-      },
-    });
-  },
-  onUnload(api) {
-    api.tools.unregister('word_count');
-  },
-  hooks: {
-    'message.before_send'(ctx) {
-      return { ctx: { ...ctx, content: String(ctx.content || '').trim() } };
-    },
-  },
-};
-```
-
-### json（无代码，配置型）
+这是 json 插件的全部内容。**一个文件可以是一个对象（一个方法），也可以是对象数组（多个方法）**。
 
 ```json
 {
-  "id": "quickprompt",
-  "version": "1.0.0",
-  "slashCommands": [
-    { "name": "翻译", "prompt": "把下面的内容翻译成中文：{{input}}" }
+  "id": "trim",
+  "name": "去掉首尾空白",
+  "description": "发送前清理用户输入",
+  "actions": [
+    {
+      "type": "message.before_send",
+      "event": "ctx.set",
+      "args": [{ "content": "{{content}}" }]
+    }
   ],
-  "hooks": {
-    "message.before_send": [{ "set": "content", "from": "content" }]
-  }
+  "before": [],
+  "after": []
 }
 ```
 
-### py（受限 Python）
+### 3.1 字段
 
-```python
-def on_load(api):
-    api.log.info("hello from python")
+| 字段 | 必填 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `id` | **是** | string | 方法 id，插件内唯一；只允许字母数字与 `_ . -`，不能以数字开头。缺省时取 `name` |
+| `name` | 否 | string | 展示名，默认等于 `id` |
+| `description` | 否 | string | 说明，最长 400 字 |
+| `actions` | **是** | array | 至少一条；每条是「某个 hook 被触发时做什么」 |
+| `before` | 否 | string[] | 同一 hook 内的执行顺序：排在这些处理器之前 |
+| `after` | 否 | string[] | 同一 hook 内的执行顺序：排在这些处理器之后 |
+
+`actions[]` 里的每一项：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `type` | **是** | 触发它的 hook 名，**必须存在于 [[CPL Hook 目录]]**（写错会直接报「不是已知 hook」）。可以带命名空间：`otherplug@>=1.0.0:method` |
+| `event` | **是** | 触发后要做什么，见 3.2 |
+| `args` | 否 | 传给 `event` 的参数数组。字符串里的 `{{a.b}}` 会从 ctx 取值（整串就是一个占位符时保留原类型，否则做字符串替换） |
+| `when` | 否 | **预留字段，当前版本不参与求值** |
+
+> 目前共 **169 个 hook**，完整清单见 [[CPL Hook 目录]]。
+
+### 3.2 `event` 的三种含义
+
+加载时按名字判定，优先级从高到低：
+
+1. **是 API**（在接口目录里，如 `log.info`、`net.post`、`kv.set`、`ui.toast`）→ 直接调用它，返回值丢弃；
+2. **是 hook**（如 `context.system_prompt`）→ 转而触发那个 hook；
+3. **都不是** → 当作插件自定义事件派发（事件名自动加前缀 `myplug:event`）。
+
+另外有两个约定名字专门用来**改写上下文**：
+
+| `event` | 行为 |
+| --- | --- |
+| `ctx.set` / `context.set` | `args[0]` 必须是一个对象，会被合并进 ctx；这是 json 插件改写的唯一出口 |
+
+> 改写型 hook 返回的对象会合并回上下文，只有标注「可改写」的 hook 才吃返回值。
+
+### 3.3 可用的 ctx 字段
+
+不同 hook 的 ctx 不一样，常用的有：
+
+| hook | ctx 里的关键字段 |
+| --- | --- |
+| `message.before_send` | `content`（文本）、`convId`、`message` |
+| `message.after_receive` | `content`、`reasoning`、`usage`、`message` |
+| `context.system_prompt` | `systemPrompt`、`messages` |
+
+### 3.4 示例
+
+**a) 发送前去掉首尾空白**（`contents/trim.json`）
+
+```json
+{
+  "id": "trim",
+  "actions": [
+    { "type": "message.before_send", "event": "ctx.set", "args": [{ "content": "{{content}}" }] }
+  ]
+}
 ```
 
-## 工具与命名空间
+> `args` 里的字符串如果**整串**就是 `{{...}}`，会保留原始类型（数字还是数字）；混在句子里则做字符串替换。
 
-- 工具注册在插件自己的命名空间下，内部 ID 是 `myplug:word_count`。
-- 模型侧只接受 `[A-Za-z0-9_-]`，所以下发给模型时写成 `myplug__word_count`，这是唯一的例外。
-- 调用别的插件的工具要写完整 ID：`api.tools.call('other:foo', args)`；只写裸名只会命中自己。
+**b) 收到助手消息后写日志**（不需要改写，纯副作用）
 
-## 依赖与版本条件
+```json
+{
+  "id": "log_reply",
+  "actions": [
+    {
+      "type": "message.after_receive",
+      "event": "log.info",
+      "args": ["收到回复，长度 {{content}}"]
+    }
+  ]
+}
+```
 
-`requires` / `loadAfter` 里的写法：`ns`、`ns@版本条件`、`@版本条件`（省略命名空间时，插件内指向自己）。
+**c) 一个文件放多个方法**（数组）
+
+```json
+[
+  {
+    "id": "trim",
+    "actions": [{ "type": "message.before_send", "event": "ctx.set", "args": [{ "content": "{{content}}" }] }]
+  },
+  {
+    "id": "count",
+    "actions": [{ "type": "message.before_send", "event": "kv.incr", "args": ["sent"] }]
+  }
+]
+```
+
+**d) 控制同一 hook 内的顺序**
+
+```json
+{
+  "id": "after_others",
+  "before": [],
+  "after": ["myplug:trim"],
+  "actions": [{ "type": "message.before_send", "event": "ctx.set", "args": [{ "content": "{{content}}" }] }]
+}
+```
+
+> `before` / `after` 写的是**处理器 id**：本插件的方法写 `方法id`，别的插件写 `ns:方法id`，也可以用 `ns@>=版本:方法id`。
+
+## 4. `scripts/*.js`
+
+js 插件的入口是一个函数，加载时被调用一次，拿到能力桥 `api`：
+
+```js
+module.exports = function (api) {
+  api.log.info('插件已加载', api.getPluginInfo?.().version);
+
+  // 注册工具（会以 ns__name 下发给模型，内部 ID 是 ns:name）
+  api.tools.register({
+    name: 'word_count',
+    description: '统计文本词数',
+    parameters: {
+      type: 'object',
+      properties: { text: { type: 'string', description: '要统计的文本' } },
+      required: ['text'],
+    },
+    async handler({ text }) {
+      const n = String(text || '').trim().split(/\s+/).filter(Boolean).length;
+      return { ok: true, text: `共 ${n} 个词`, data: { words: n } };
+    },
+  });
+
+  // 注册 hook：返回对象 = 合并进 ctx
+  api.hooks.register({
+    hook: 'message.before_send',
+    id: 'trim',
+    handler: (ctx) => ({ content: String(ctx.content || '').trim() }),
+  });
+
+  // 注册自己的 API，别的插件用 'myplug:check' 调
+  api.apis.register({
+    id: 'check',
+    description: '自检',
+    fn: () => 'ok',
+  });
+};
+```
+
+要点：
+
+- 支持 `module.exports = function (api) {}`，也支持 `module.exports = async (api) => {}`（返回值可以是 Promise，加载会等它）。
+- 脚本顶层可以执行任意同步代码；**不要**在顶层 await。
+- `require` 只放行 `crypto / path / url / querystring / buffer / util / zlib`，其余请用 `api.*`。
+- 每次「重新加载」都会重建沙箱，模块级变量不会保留；持久数据放 `api.kv`。
+
+## 5. `scripts/*.py`
+
+用内置的 `cdcp` 包，与 js 拥有同一套接口：见 [[Python 插件]]。最小例子：
+
+```python
+import cdcp
+
+@cdcp.hook('message.before_send')
+def trim(ctx):
+    return {'content': (ctx.get('content') or '').strip()}
+
+@cdcp.tool(name='word_count', description='统计词数')
+def word_count(text=''):
+    return {'ok': True, 'text': str(len(str(text).split()))}
+
+cdcp.run()
+```
+
+## 6. 权限
+
+能力调用受 `data.json` 的 `permissions` 约束，没声明的用到就抛「权限不足：插件 x 未声明 y 权限」：
+
+| 权限 | 覆盖范围 |
+| --- | --- |
+| `net` | `net.*` |
+| `fs` | `fs.*`（仍然只能落在插件自己的数据目录） |
+| `tools` | `tools.register` / `tools.unregister` / `tools.call` |
+| `kv` | `kv.*` |
+| `config` | `config.*` |
+| `ai` | `ai.*` |
+| `store` | `store.*` |
+| `ui` | `ui.*` |
+| `log` | `log.*` |
+| `events` | `events.*` |
+| `hooks` | `hooks.register` / `hooks.unregister` / `hooks.emit` |
+
+可用权限共 11 个：`net`、`fs`、`ui`、`tools`、`kv`、`config`、`ai`、`store`、`log`、`events`、`hooks`。
+
+## 7. 依赖与版本条件
+
+`requires` / `loadAfter` / `loadBefore` / `conflicts` 里的写法：
 
 | 写法 | 含义 |
 | --- | --- |
 | `cdcptools` | 任意版本 |
-| `cdcptools@>=1.16.0` | 语义版本逐段比较（缺段补 0） |
-| `cdcptools@[1.16.0,1.20.0]` | 闭区间，也支持 `(a,b)` `[a,b)` `(a,b]` |
-| `cdcptools@>=101605` | 纯数字按 `uniqueVersion` 比较 |
+| `cdcptools@>=1.16.0` | 按语义版本逐段比较，缺段补 0（`1.16` ≡ `1.16.0`） |
+| `cdcptools@[1.16.0,1.20.0]` | 闭区间；也支持 `(a,b)` `[a,b)` `(a,b]` |
+| `cdcptools@>=101606` | 纯数字按 `uniqueVersion` 比较（BigInt，不会掉精度） |
+| `@>=1.16.0` | 省略命名空间，插件内指向自己 |
 
-版本不满足时插件不会加载，插件页会写明「前置 xxx 版本不满足 …（当前 1.16.4）」。
-被禁用的前置会让依赖它的插件一起停下，重新启用后自动恢复。
+**两套比较空间互不折算**：写 `1.16.6` 就比 `version`，写 `101606` 就比 `uniqueVersion`。
+版本不满足时插件不加载，插件页会写明「前置 xxx 版本不满足 …（当前 v1.16.6 #101606）」。
+前置被禁用会让依赖它的插件一起停下，重新启用后「全部重载」即恢复。
 
-## 调试
+## 8. 安装、启停与调试
 
-- 插件页右侧详情有「日志」分区，`api.log.*` 直接写在这里。
-- 「实现」行会显示方法数 / hook 数 / 脚本数，注册失败会以红框标出原因。
-- 修改插件后点「重新加载」即可热重载，不需要重启服务。
+- 安装：插件页 → 安装插件 → 选 zip。同名 `id` 视为升级，旧注册先卸掉再装新的。
+- 启停：插件页开关。禁用前置会级联停掉依赖它的插件（保留用户的启用状态）。
+- 重载：插件页「重新加载」，不需要重启服务。
+- 日志：详情页右侧「日志」，`api.log.*` / `cdcp.log.*` 直接写在这里。
+- 自检：`node scripts/check.mjs`，会校验接口目录与实现是否一致、内置插件数量等。

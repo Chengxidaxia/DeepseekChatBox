@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.16.5**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.16.6**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -276,8 +276,8 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 ```
 myplugin.zip
 ├─ data.json        清单：id / version / uniqueVersion（可选）/ name / description / author / permissions / requires …
-├─ contents/*.json  方法定义（非复杂逻辑用这个就够了）
-├─ scripts/*.js|py  代码（复杂逻辑；可只放其中一个）
+├─ contents/*.json  方法定义：{ id, name, actions:[{type,event,args}], before, after }（声明式拦截用这个就够了）
+├─ scripts/*.js|py  代码（复杂逻辑；可只放其中一个；py 里可 import cdcp）
 ├─ assets/          素材
 └─ fav.png          图标（缺了用默认图标）
 ```
@@ -330,7 +330,7 @@ myplugin.zip
 | 侧 | hook 点 | 能力 API |
 |---|---|---|
 | `json` | 91 | 78 |
-| `js` / `py` | 169 | 144 |
+| `js` / `py` | 169 | 147 |
 
 hook 覆盖：消息 / 上下文 / 请求响应 / 工具 / 会话 / 分组 / 设置 / 存储 / 界面 / 网络 / 应用 / 插件 / 模型 / 子智能体 / 附件 / 检索 / 用量。
 API 覆盖：消息 / 会话 / 工具 / hook / 事件总线 / KV / 配置 / 网络 / 文件 / 界面 / 日志 / 工具函数 / AI / 上下文 / 平台。
@@ -356,8 +356,42 @@ API 覆盖：消息 / 会话 / 工具 / hook / 事件总线 / KV / 配置 / 网�
 - `event: "ctx.set"` 是约定出口：参数对象直接合并回上下文（可改写能力）
 - `before` / `after` 填完整 ID，决定同一点上多个处理器的先后（拓扑排序）
 
-#### 管理页（独立整页 `/cpl`）
+#### Python 插件（v1.16.6：完整能力 + 可指定解释器）
 
+`scripts/*.py` 由一个**长驻** Python 子进程执行，通过 JSON Lines 双工协议与宿主通信，
+脚本里 `import cdcp` 就能拿到与 js 插件**同一套接口**（147 个 API、169 个 hook）：
+
+```python
+import cdcp
+from cdcp import hook, tool, kv, log      # 三种 import 写法都支持
+from cdcp.kv import get, set
+
+@cdcp.hook('message.before_send')
+def trim(ctx):
+    return {'content': (ctx.get('content') or '').strip()}
+
+@cdcp.tool(name='word_count', description='统计词数')
+def word_count(text=''):
+    kv.set('last', text)
+    return {'ok': True, 'text': str(len(str(text).split()))}
+
+cdcp.run()          # 必须调用：上报注册项并进入主循环
+```
+
+| 项 | 说明 |
+|---|---|
+| 解释器 | 设置 → 通用 → **Python 解释器**；留空自动探测 `python` / `python3` / `py`，**填了路径就只认它**（找不到明确报错，不会偷偷换版本） |
+| 生效时机 | 改完不需要重启服务，插件页「重新加载」即生效；探测结果缓存会比对当前配置 |
+| 接口 | `POST /api/python/probe`（body `{"path":""}` 可临时探测）、`GET /api/python/status`（当前生效的解释器 + 已起的进程） |
+| 运行方式 | 一个插件一个进程；hook / tool / api 在单工作线程排队执行，读 stdin 在另一个线程 —— 所以处理器里同步调宿主 API 不会死锁 |
+| 装饰器 | `@cdcp.hook` / `@cdcp.tool` / `@cdcp.api_route` / `cdcp.ui.declare`；声明 API 用 `api_route`，`cdcp.api` 留给对象式入口 |
+| 取值与断言 | `cdcp.get('plugin.version')` 读非函数属性、`cdcp.require('@>=1.16.6')` 断言 CPL 版本 |
+| 权限 | 与 js 一致，`data.json` 没声明的能力抛 `CplError: 权限不足…` |
+| 兼容 | 不 `import cdcp` 的老式脚本仍按「一次性」处理（宿主喂一个 JSON、脚本吐一个 JSON） |
+
+`cdcp` 包由程序自动生成在 `data/cpl/pyruntime/cdcp/`，不用手动安装；换机器、换版本会自动重写。
+
+#### 管理页（独立整页 `/cpl`）
 插件管理器是**独立页面**，不挤在设置弹窗里：
 
 - 本地版：`http://127.0.0.1:17321/cpl`（`/cpl/` 同效）。设置里点「插件」会直接跳到这一页，**左上角返回键**回聊天
@@ -517,7 +551,7 @@ Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续�
 | 思考块展开状态保持 | v1.15.0 | 手动打开的历史思考块在重绘 / 模型状态切换后不被关闭，内容按消息 id 精确定位 |
 | 输入草稿按会话保留 | v1.15.0 | 切走时保留、切回时恢复；只存内存，刷新即丢，发送后作废 |
 | 会话草稿与思考块 | v1.15.0 | 输入草稿按会话保留（内存）、历史思考块展开状态不被重绘重置 |
-| **CPL 扩展加载器** | v1.16.0 | 插件 zip 安装 / 启停 / 卸载 / 热重载；169 个 hook + 144 个 API；json / js / py 三种写法 |
+| **CPL 扩展加载器** | v1.16.0 | 插件 zip 安装 / 启停 / 卸载 / 热重载；169 个 hook + 147 个 API；json / js / py 三种写法 |
 | 插件管理独立页 | v1.16.0 | 插件管理器是整页 `/cpl`（云端走 `#/cpl`），设置里点「插件」直接跳转，不再占用设置弹窗 |
 | 内置工具插件化 | v1.16.0 | 44 个内置工具全部通过 CPL 注册表登记，以后加工具走同一套注册 |
 | 上下文压缩 `compress_history` | v1.16.0 | 调子模型压缩历史，保留最近 N 条，报告节省 token |
@@ -528,7 +562,11 @@ Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续�
 | 版本条件原生比较 | v1.16.4 | `@` 后可直接写 `1.16.3`，逐段比 `version`；插件至少给 `version`，`uniqueVersion` 可派生 |
 | 内置工具实现拆分 | v1.16.5 | `tools/index.cjs` 按领域拆成 `defs.cjs` + `impl/*` + `lib/*`，不再一个文件三千多行 |
 | CPL 接口扩充 | v1.16.5 | 新增 27 个 API（`cache.*`、`kv.m*`、`net.json`、`util.hmac`、`messages.search` 等），共 144 个 |
+| CPL 接口扩充 | v1.16.6 | 新增 `apis.register` / `apis.unregister` / `apis.list`，插件可以对外暴露自己的 API，共 147 个 |
 | CPL 文档 + GitHub Wiki | v1.16.5 | `docs/` 由 `scripts/gen-docs.mjs` 从源码生成，并同步发布到 GitHub 原生 Wiki |
+| Python 插件完整能力 | v1.16.6 | `import cdcp` 后可调全部 147 个 API、注册 hook / 工具 / API；长驻子进程 + JSON-Lines 双工 RPC，读 stdin 与执行处理器分线程 |
+| Python 解释器可配置 | v1.16.6 | 设置 → 通用 → Python 解释器：填路径就只认它，留空自动探测 `python`/`python3`/`py`；`/api/python/probe` 可预先验证 |
+| CPL 文档重写 + Wiki 扩充 | v1.16.6 | 插件包结构补全 `contents/` `scripts/` `assets/` `fav.png`；新增快速开始 / JSON 参考 / JS / Python / 常见问题 5 页 |
 
 ---
 
@@ -544,10 +582,10 @@ deepseek-chatbox/
 │  ├─ cpl.cjs              引擎：装载/生命周期/hook 分发/沙箱/用户隔离
 │  ├─ ids.cjs              ID 体系（namespace@版本条件:方法名，含区间与比较符）
 │  ├─ registry.cjs         注册表：工具/hook/API/UI、冲突仲裁、before-after 拓扑排序
-│  ├─ catalog.cjs          接口目录（169 hook / 144 API，含 json 子集）
+│  ├─ catalog.cjs          接口目录（169 hook / 147 API，含 json 子集）
 │  ├─ package.cjs          插件包校验（data.json、方法定义、路径安全）
 │  ├─ zip.cjs              零依赖 zip 读取
-│  ├─ api.cjs              能力桥（144 个 API 的实现）
+│  ├─ api.cjs              能力桥（147 个 API 的实现）
 │  └─ builtin/             内置插件（自包含，和第三方插件同一条注册路径）
 │     ├─ tools.plugin.cjs  内置工具插件 cdcptools：把实现逐项注册进注册表
 │     └─ tools/
@@ -557,7 +595,7 @@ deepseek-chatbox/
 │        └─ lib/           底层能力：html / net / search / calc / qr / shell / toolindex / subagent
 ├─ docs/                   CPL 接口文档（由 scripts/gen-docs.mjs 从源码生成，同时发布到 GitHub Wiki）
 │  ├─ cpl-plugin.md        插件开发指南（包结构 / data.json / 三种写法 / 依赖与版本条件）
-│  ├─ cpl-api.md           144 个 API 全表
+│  ├─ cpl-api.md           147 个 API 全表
 │  ├─ cpl-hooks.md         169 个 hook 全表
 │  └─ builtin-tools.md     44 个内置工具清单
 ├─ data/                   运行时生成：设置 / 对话 / 附件 / 备份

@@ -79,20 +79,28 @@ function apiDoc() {
     '',
     '## 怎么调',
     '',
-    '插件方法、hook 处理器都会拿到一个 `api` 对象（js 插件）或 `host.api`（json / py 插件），按命名空间点下去就是接口：',
+    '插件加载时拿到能力桥 `api`，按命名空间点下去就是接口（json / py 插件用的是同一套，名字一致）：',
     '',
     '```js',
-    'module.exports = {',
-    '  async onLoad(api) {',
-    '    api.log.info(\'插件已加载\', api.plugin.pkg().version);',
-    '    const cfg = api.config.get(\'threshold\', 5);',
-    '    const rows = await api.net.json(\'https://example.com/data.json\');',
-    '    api.kv.set(\'lastFetch\', Date.now());',
-    '  },',
+    'module.exports = function (api) {',
+    '  api.log.info(\'插件已加载\', api.plugin.pkg().version);',
+    '  const cfg = api.config.get(\'threshold\', 5);',
+    '  const rows = api.net.json(\'https://example.com/data.json\');',
+    '  api.kv.set(\'lastFetch\', Date.now());',
     '};',
     '```',
     '',
-    '同步接口直接返回值；标了 `async` 的（`net.*`、`ai.*`、`tools.call`、`hooks.emit`）返回 Promise。',
+    '```python',
+    'import cdcp',
+    '',
+    'def on_load():',
+    '    cdcp.log.info(\'插件已加载\', cdcp.get(\'plugin.version\'))',
+    '    cfg = cdcp.config.get(\'threshold\', 5)',
+    '    rows = cdcp.net.json(\'https://example.com/data.json\')',
+    '    cdcp.kv.set(\'lastFetch\', 1)',
+    '```',
+    '',
+    '同步接口直接返回值；标了 `async` 的（`net.*`、`ai.*`、`tools.call`、`hooks.emit`）返回 Promise，Python 侧直接 `await` 等价物是同步阻塞调用。',
     '',
     '## 权限',
     '',
@@ -168,17 +176,26 @@ function hookDoc() {
     '## 用法',
     '',
     '```js',
-    'module.exports = {',
-    '  hooks: {',
-    '    // 返回对象 = 合并回 ctx；返回 false = 中断后续处理器',
-    '    \'message.before_send\'(ctx) {',
-    '      return { ctx: { ...ctx, content: ctx.content.trim() } };',
-    '    },',
-    '  },',
+    'module.exports = function (api) {',
+    '  api.hooks.register({',
+    '    hook: \'message.before_send\',',
+    '    id: \'trim\',',
+    '    // 返回对象 = 合并回 ctx（仅「可改写」的 hook 吃返回值）',
+    '    handler: (ctx) => ({ content: String(ctx.content || \'\').trim() }),',
+    '  });',
     '};',
     '```',
     '',
-    '也可以用 `api.hooks.register({ id, handler })` 动态注册，`api.hooks.emit(id, ctx)` 主动触发。',
+    '```json',
+    '{',
+    '  "id": "trim",',
+    '  "actions": [{ "type": "message.before_send", "event": "ctx.set", "args": [{ "content": "{{content}}" }] }],',
+    '  "before": [], "after": []',
+    '}',
+    '```',
+    '',
+    'json 插件用 `type` 指定 hook、`event` 指定动作；js / py 插件用 `api.hooks.register({ hook, id, handler })` 动态注册，',
+    '`api.hooks.emit(id, ctx)` 主动触发。详见 [[JSON 插件参考]] 与 [[JS 插件]]。',
     '',
   ];
   for (const [key, title, desc] of order) {
@@ -214,136 +231,9 @@ function toolDoc() {
 }
 
 /* ----------------------------- 插件开发指南 ----------------------------- */
-function pluginDoc() {
-  return `# CPL 插件开发指南
-
-> 适用于 DeepSeek ChatBox v${VERSION}。CPL（ChatBox Plugin Loader）是内置的扩展加载器，
-> 支持 \`json\` / \`js\` / \`py\` 三种插件写法，插件以 zip 安装，可启停、卸载、热重载。
-
-## 目录结构
-
-\`\`\`
-myplug/
-├─ data.json        清单：id / version / name / description / author / permissions / requires …
-├─ index.js         js 插件入口（json 插件可省略）
-└─ assets/          图标等静态资源（可选）
-\`\`\`
-
-打包成 zip 后，在 **插件页 → 安装插件** 里选中即可。
-
-## data.json
-
-\`\`\`json
-{
-  "id": "myplug",
-  "version": "1.0.0",
-  "name": "示例插件",
-  "description": "一句话说明这个插件做什么",
-  "author": "you",
-  "permissions": ["tools", "kv"],
-  "requires": ["cdcptools@>=1.16.0"],
-  "loadAfter": ["translator"],
-  "loadBefore": ["logger"],
-  "conflicts": ["oldplug"],
-  "config": {
-    "threshold": { "type": "number", "default": 5, "description": "触发阈值" }
-  }
-}
-\`\`\`
-
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| \`id\` | 是 | 命名空间，\`[a-z][a-z0-9_-]*\`，不可与内置插件重名 |
-| \`version\` | 是 | 语义版本 \`MAJOR.MINOR.PATCH\`，版本条件按它逐段比较 |
-| \`uniqueVersion\` | 否 | 唯一版本号；省略时按 \`version\` 派生（插件页会标注「派生」） |
-| \`name\` / \`description\` / \`author\` | 否 | 展示用 |
-| \`permissions\` | 否 | 能力白名单，见「权限」 |
-| \`requires\` | 否 | 前置插件（硬依赖），不满足则不加载，并沿依赖链传递阻塞 |
-| \`loadAfter\` / \`loadBefore\` | 否 | 软顺序，对方不存在就忽略 |
-| \`conflicts\` | 否 | 冲突插件，同时启用会被拒绝 |
-| \`config\` | 否 | 配置项 schema，\`api.config.get/set\` 按它读写与重置 |
-
-## 三种写法
-
-### js（能力最全）
-
-\`\`\`js
-module.exports = {
-  async onLoad(api) {
-    api.tools.register({
-      name: 'word_count',
-      description: '统计文本词数',
-      parameters: {
-        type: 'object',
-        properties: { text: { type: 'string', description: '要统计的文本' } },
-        required: ['text'],
-      },
-      async handler({ text }) {
-        const n = String(text || '').trim().split(/\\s+/).filter(Boolean).length;
-        return { ok: true, text: \`共 \${n} 个词\`, data: { words: n } };
-      },
-    });
-  },
-  onUnload(api) {
-    api.tools.unregister('word_count');
-  },
-  hooks: {
-    'message.before_send'(ctx) {
-      return { ctx: { ...ctx, content: String(ctx.content || '').trim() } };
-    },
-  },
-};
-\`\`\`
-
-### json（无代码，配置型）
-
-\`\`\`json
-{
-  "id": "quickprompt",
-  "version": "1.0.0",
-  "slashCommands": [
-    { "name": "翻译", "prompt": "把下面的内容翻译成中文：{{input}}" }
-  ],
-  "hooks": {
-    "message.before_send": [{ "set": "content", "from": "content" }]
-  }
-}
-\`\`\`
-
-### py（受限 Python）
-
-\`\`\`python
-def on_load(api):
-    api.log.info("hello from python")
-\`\`\`
-
-## 工具与命名空间
-
-- 工具注册在插件自己的命名空间下，内部 ID 是 \`myplug:word_count\`。
-- 模型侧只接受 \`[A-Za-z0-9_-]\`，所以下发给模型时写成 \`myplug__word_count\`，这是唯一的例外。
-- 调用别的插件的工具要写完整 ID：\`api.tools.call('other:foo', args)\`；只写裸名只会命中自己。
-
-## 依赖与版本条件
-
-\`requires\` / \`loadAfter\` 里的写法：\`ns\`、\`ns@版本条件\`、\`@版本条件\`（省略命名空间时，插件内指向自己）。
-
-| 写法 | 含义 |
-| --- | --- |
-| \`cdcptools\` | 任意版本 |
-| \`cdcptools@>=1.16.0\` | 语义版本逐段比较（缺段补 0） |
-| \`cdcptools@[1.16.0,1.20.0]\` | 闭区间，也支持 \`(a,b)\` \`[a,b)\` \`(a,b]\` |
-| \`cdcptools@>=101605\` | 纯数字按 \`uniqueVersion\` 比较 |
-
-版本不满足时插件不会加载，插件页会写明「前置 xxx 版本不满足 …（当前 1.16.4）」。
-被禁用的前置会让依赖它的插件一起停下，重新启用后自动恢复。
-
-## 调试
-
-- 插件页右侧详情有「日志」分区，\`api.log.*\` 直接写在这里。
-- 「实现」行会显示方法数 / hook 数 / 脚本数，注册失败会以红框标出原因。
-- 修改插件后点「重新加载」即可热重载，不需要重启服务。
-`;
-}
+/* 正文统一放在 scripts/docs/plugin.mjs，这里只做引用与拼装。
+ * 单页内容较长且相互引用，放在独立模块里更好维护。 */
+import { pluginDoc, quickstartDoc, jsonDoc, jsDoc, pyDoc, faqDoc } from './docs/plugin.mjs';
 
 /* ----------------------------- 写文件 ----------------------------- */
 function writeAll(dir) {
@@ -351,6 +241,11 @@ function writeAll(dir) {
   const pages = {
     'home.md': null,
     'cpl-plugin.md': pluginDoc(),
+    'cpl-quickstart.md': quickstartDoc(),
+    'cpl-json.md': jsonDoc(),
+    'cpl-js.md': jsDoc(),
+    'cpl-python.md': pyDoc(),
+    'cpl-faq.md': faqDoc(),
     'cpl-api.md': apiDoc(),
     'cpl-hooks.md': hookDoc(),
     'builtin-tools.md': toolDoc(),
@@ -371,7 +266,7 @@ if (wi > 0) {
   const wdir = path.resolve(process.argv[wi + 1]);
   if (!fs.existsSync(wdir)) throw new Error('wiki 目录不存在：' + wdir);
   const NAV = [
-    '> [[Home]] · [[CPL 接口文档]] · [[CPL Hook 目录]] · [[CPL 插件开发]] · [[内置工具]]',
+    '> [[Home]] · [[快速开始]] · [[CPL 插件开发]] · [[JSON 插件参考]] · [[JS 插件]] · [[Python 插件]] · [[CPL 接口文档]] · [[CPL Hook 目录]] · [[内置工具]] · [[常见问题]]',
     '',
     '',
   ].join('\n');
@@ -381,23 +276,51 @@ if (wi > 0) {
       '',
       `基于 DeepSeek 官方 API 的本地全功能对话客户端。当前版本 **v${VERSION}**（uniqueVersion \`${UV}\`）。`,
       '',
-      '## 文档',
+      '## 从这里开始',
       '',
       '| 页面 | 内容 |',
       '| --- | --- |',
-      `| [[CPL 插件开发]] | 插件包结构、\`data.json\` 字段、三种写法、依赖与版本条件、调试 |`,
+      '| [[快速开始]] | 5 分钟做一个「输入清理」插件：目录、`data.json`、`contents/*.json`、打包、安装、验证 |',
+      `| [[CPL 插件开发]] | 插件包**完整目录结构**（\`data.json\` / \`contents/\` / \`scripts/\` / \`assets/\` / \`fav.png\`）、全部清单字段、三种写法、权限、依赖、调试 |`,
+      '| [[JSON 插件参考]] | `contents/*.json` 逐字段参考：方法对象、action 对象、`event` 的三种形态、`{{…}}` 取值、执行顺序、常见报错 |',
+      '| [[JS 插件]] | `scripts/*.js` 入口签名、注册工具 / hook / 插件 API / UI、存储与网络、沙箱限制 |',
+      '| [[Python 插件]] | 设置里指定解释器、`import cdcp` 的三种写法、装饰器、调用全部接口、协议与生命周期、排错 |',
       `| [[CPL 接口文档]] | ${API_SPECS.length} 个 API 全表（按命名空间分组），含权限与调用示例 |`,
       `| [[CPL Hook 目录]] | ${HOOK_SPECS.length} 个 hook 全表，标注是否可改写上下文 |`,
       `| [[内置工具]] | ${definitions.length} 个内置工具的说明 |`,
+      '| [[常见问题]] | 安装、版本条件、hook、js、py、运行环境的排错对照表 |',
+      '',
+      '## 一页看懂插件包',
+      '',
+      '```',
+      'myplug/',
+      '├─ data.json        清单（必需）：id / version / name / permissions / requires …',
+      '├─ contents/        方法定义 *.json（json 插件的主体）',
+      '│  └─ trim.json     { id, name, actions:[{type,event,args}], before, after }',
+      '├─ scripts/         代码：*.js 或 *.py',
+      '│  ├─ main.js       module.exports = function (api) { … }',
+      '│  └─ main.py       import cdcp … cdcp.run()',
+      '├─ assets/          静态资源（可选）',
+      '└─ fav.png          图标（可选）',
+      '```',
+      '',
+      '打包时 \`data.json\` 必须在 zip 根目录：进入插件目录压缩，不要压外层文件夹。',
       '',
       '## 常用入口',
       '',
       '- 插件管理：程序内 `/cpl`',
-      '- 设置：`/settings/general`、`/settings/model`、`/settings/gen`、`/settings/data`、`/settings/about`',
+      '- 设置：`/settings/general`（含 **Python 解释器**）、`/settings/model`、`/settings/gen`、`/settings/data`、`/settings/about`',
+      '- 插件日志：`GET /api/cpl/logs?plugin=<id>&limit=200`',
+      '- Python 探测：`POST /api/python/probe`、`GET /api/python/status`',
       '- 自检：`node scripts/check.mjs`',
       '',
     ].join('\n'),
+    '快速开始.md': NAV + docs['cpl-quickstart.md'],
     'CPL 插件开发.md': NAV + docs['cpl-plugin.md'],
+    'JSON 插件参考.md': NAV + docs['cpl-json.md'],
+    'JS 插件.md': NAV + docs['cpl-js.md'],
+    'Python 插件.md': NAV + docs['cpl-python.md'],
+    '常见问题.md': NAV + docs['cpl-faq.md'],
     'CPL 接口文档.md': NAV + docs['cpl-api.md'],
     'CPL Hook 目录.md': NAV + docs['cpl-hooks.md'],
     '内置工具.md': NAV + docs['builtin-tools.md'],

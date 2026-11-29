@@ -1,24 +1,32 @@
 # CPL 接口文档
 
-> DeepSeek ChatBox v1.16.5（uniqueVersion `101605`）· 共 **144 个 API**、**169 个 hook**。
+> DeepSeek ChatBox v1.16.5（uniqueVersion `101605`）· 共 **147 个 API**、**169 个 hook**。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。
 
 ## 怎么调
 
-插件方法、hook 处理器都会拿到一个 `api` 对象（js 插件）或 `host.api`（json / py 插件），按命名空间点下去就是接口：
+插件加载时拿到能力桥 `api`，按命名空间点下去就是接口（json / py 插件用的是同一套，名字一致）：
 
 ```js
-module.exports = {
-  async onLoad(api) {
-    api.log.info('插件已加载', api.plugin.pkg().version);
-    const cfg = api.config.get('threshold', 5);
-    const rows = await api.net.json('https://example.com/data.json');
-    api.kv.set('lastFetch', Date.now());
-  },
+module.exports = function (api) {
+  api.log.info('插件已加载', api.plugin.pkg().version);
+  const cfg = api.config.get('threshold', 5);
+  const rows = api.net.json('https://example.com/data.json');
+  api.kv.set('lastFetch', Date.now());
 };
 ```
 
-同步接口直接返回值；标了 `async` 的（`net.*`、`ai.*`、`tools.call`、`hooks.emit`）返回 Promise。
+```python
+import cdcp
+
+def on_load():
+    cdcp.log.info('插件已加载', cdcp.get('plugin.version'))
+    cfg = cdcp.config.get('threshold', 5)
+    rows = cdcp.net.json('https://example.com/data.json')
+    cdcp.kv.set('lastFetch', 1)
+```
+
+同步接口直接返回值；标了 `async` 的（`net.*`、`ai.*`、`tools.call`、`hooks.emit`）返回 Promise，Python 侧直接 `await` 等价物是同步阻塞调用。
 
 ## 权限
 
@@ -323,3 +331,11 @@ CPL 版本、插件列表、hook/API 目录、主动触发 hook
 | `platform.node` | Node 版本 | — |
 | `platform.isWindows` | 是否 Windows | — |
 | `platform.tmpDir` | 系统临时目录 | — |
+
+## apis（`apis.*`，3 个）
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `apis.register` | 注册插件 API | `spec` |
+| `apis.unregister` | 注销插件 API | `id` |
+| `apis.list` | 插件 API 清单 | `ns?` |
