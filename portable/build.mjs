@@ -129,9 +129,10 @@ bundle = bundle.replace(/__PKG_VERSION__/g, () => pkgVersion);
 /* 唯一版本号：与 scripts/gen-unique-version.mjs 同源（package.json 的 uniqueVersion），
  * 缺失时按 version 现算，避免 sea-main 里留占位符导致插件 uniqueVersion 异常。 */
 const pkgUniqueVersion = String(pkgJson.uniqueVersion || (() => {
-  const m = String(pkgVersion).match(/(\d+)\.(\d+)\.(\d+)/);
+  const m = String(pkgVersion).match(/^(\d+)\.(\d+)\.(\d+)$/);
   if (!m) return '1';
-  return String(Number(m[1]) * 1e9 + Number(m[2]) * 1e6 + Number(m[3]) * 1e3);
+  /* 与 server/cpl/ids.cjs 的 uniqueVersionOf 同规则：MAJOR 1 位 + MINOR 3 位 + PATCH 2 位，不带前导零 */
+  return String(BigInt(`${Number(m[1])}${String(Number(m[2])).padStart(3, '0')}${String(Number(m[3])).padStart(2, '0')}`));
 })());
 if (!bundle.includes('__PKG_UNIQUE_VERSION__')) throw new Error('sea-main.cjs 缺少版本占位符 __PKG_UNIQUE_VERSION__');
 bundle = bundle.replace(/__PKG_UNIQUE_VERSION__/g, () => pkgUniqueVersion);
