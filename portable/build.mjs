@@ -54,9 +54,12 @@ const coreSrc = fs.readFileSync(path.join(root, 'server', 'store-core.cjs'), 'ut
 let toolsSrc = fs.readFileSync(path.join(root, 'server', 'tools-core.cjs'), 'utf8')
   // 末尾导出可能带调试用的 _internals，统一按结尾那条替换
   .replace(/module\.exports\s*=\s*\{[\s\S]*?\};\s*$/, 'return { createTools };');
-// 内置工具插件在 SEA 里没有真实文件系统，改为由内联块注入的全局对象
-toolsSrc = toolsSrc.replace("require('./cpl/builtin/tools.plugin.cjs')", 'globalThis.__CPL_BUILTIN_PLUGIN');
+// 内置工具的实现与插件都在 CPL 内联块里，SEA 没有真实文件系统，改为全局引用
+toolsSrc = toolsSrc
+  .replace("require('./cpl/builtin/tools/index.cjs')", 'globalThis.__CPL_TOOLSET')
+  .replace("require('./cpl/builtin/tools.plugin.cjs')", 'globalThis.__CPL_BUILTIN_PLUGIN');
 if (toolsSrc.includes('module.exports')) throw new Error('tools-core.cjs 的导出语句没替换成功');
+if (toolsSrc.includes("require('./cpl/builtin")) throw new Error('tools-core.cjs 仍直接 require 插件目录，SEA 里会失败');
 const lanSrc = fs.readFileSync(path.join(root, 'server', 'lan-core.cjs'), 'utf8')
   .replace('module.exports = { createLan };', 'return { createLan };');
 // tokenizer-core：内联实现 + 注入词表（SEA 无真实文件系统，tools-core 也不能 require 它）
@@ -74,6 +77,11 @@ const CPL_MODS = {
   api: 'server/cpl/api.cjs',
   cpl: 'server/cpl/cpl.cjs',
   'tools.plugin': 'server/cpl/builtin/tools.plugin.cjs',
+  /* 内置工具集实现本体：tools.plugin.cjs 里 require('./tools/index.cjs')，
+   * loader 按 basename 取 id，所以这里键名必须是 index。 */
+  index: 'server/cpl/builtin/tools/index.cjs',
+  /* tools/index.cjs 里延迟 require('../../../tokenizer-core.cjs')，同样按 basename 命中 */
+  'tokenizer-core': 'server/tokenizer-core.cjs',
 };
 const cplDefs = Object.entries(CPL_MODS).map(([id, rel]) => {
   const code = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -96,6 +104,7 @@ ${cplDefs}
     return m.exports;
   };
   const cplMod = __load('cpl');
+  globalThis.__CPL_TOOLSET = __load('index');
   globalThis.__CPL_BUILTIN_PLUGIN = __load('tools.plugin');
   return cplMod;
 })()`;
