@@ -1,6 +1,6 @@
 # 内置工具清单
 
-> v1.17.3 内置 **44 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
+> v1.17.4 内置 **44 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
 > 模型侧仍然是裸名调用（`current_time` 等），与历史行为完全兼容。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/builtin/tools/defs.cjs` 生成。
 
