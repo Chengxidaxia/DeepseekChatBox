@@ -77,9 +77,26 @@ const CPL_MODS = {
   api: 'server/cpl/api.cjs',
   cpl: 'server/cpl/cpl.cjs',
   'tools.plugin': 'server/cpl/builtin/tools.plugin.cjs',
-  /* 内置工具集实现本体：tools.plugin.cjs 里 require('./tools/index.cjs')，
-   * loader 按 basename 取 id，所以这里键名必须是 index。 */
+  /* 内置工具集：tools.plugin.cjs 里 require('./tools/index.cjs')，
+   * loader 按 basename 取 id，所以键名必须是 index。 */
   index: 'server/cpl/builtin/tools/index.cjs',
+  /* 以下是 tools/index.cjs 的组合单元（defs / impl / lib），同样按 basename 命中；
+   * 注意所有 basename 必须唯一，impl 与 lib 不能出现同名文件。 */
+  defs: 'server/cpl/builtin/tools/defs.cjs',
+  account: 'server/cpl/builtin/tools/impl/account.cjs',
+  web: 'server/cpl/builtin/tools/impl/web.cjs',
+  text: 'server/cpl/builtin/tools/impl/text.cjs',
+  codec: 'server/cpl/builtin/tools/impl/codec.cjs',
+  numeric: 'server/cpl/builtin/tools/impl/numeric.cjs',
+  system: 'server/cpl/builtin/tools/impl/system.cjs',
+  html: 'server/cpl/builtin/tools/lib/html.cjs',
+  net: 'server/cpl/builtin/tools/lib/net.cjs',
+  search: 'server/cpl/builtin/tools/lib/search.cjs',
+  calc: 'server/cpl/builtin/tools/lib/calc.cjs',
+  qr: 'server/cpl/builtin/tools/lib/qr.cjs',
+  shell: 'server/cpl/builtin/tools/lib/shell.cjs',
+  toolindex: 'server/cpl/builtin/tools/lib/toolindex.cjs',
+  subagent: 'server/cpl/builtin/tools/lib/subagent.cjs',
   /* tools/index.cjs 里延迟 require('../../../tokenizer-core.cjs')，同样按 basename 命中 */
   'tokenizer-core': 'server/tokenizer-core.cjs',
 };
