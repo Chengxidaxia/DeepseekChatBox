@@ -14,7 +14,8 @@ const { createStore } = require('./server/store-core.cjs');
 const { createTools } = require('./server/tools-core.cjs');
 const { createLan } = require('./server/lan-core.cjs');
 const { createCpl } = require('./server/cpl/cpl.cjs');
-const { probePython } = require('./server/cpl/pyruntime.cjs');
+const { probePython, listPythons } = require('./server/cpl/pyruntime.cjs');
+const { probeLang, listLangs, LANGS } = require('./server/cpl/langs.cjs');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -128,6 +129,8 @@ const cpl = createCpl({
   log,
   // 设置里改了 Python 路径不需要重启服务：每次探测都会对比当前配置
   getPythonPath: () => store.rawSettings().pythonPath || '',
+  // lua / ruby 同理：设置里改了路径，下一次加载就用新的，不用重启
+  getLangPath: (lang) => store.rawSettings()[String(lang) + 'Path'] || '',
   host: {
     getConversations: () => store.listConversations(),
     getCurrentConv: () => {
@@ -604,6 +607,27 @@ const requestHandler = async (req, res) => {
     }
     if (p === '/api/python/status' && method === 'GET') {
       return sendJson(res, 200, cpl.pythonStatus());
+    }
+    /* 本机解释器清单：设置页让用户直接从列表里挑，不用自己找路径 */
+    if (p === '/api/python/list' && method === 'GET') {
+      return sendJson(res, 200, { ...(await listPythons()), configured: String(store.rawSettings().pythonPath || '') });
+    }
+    /* Lua / Ruby 解释器：探测（可带临时路径）与清单 */
+    if (p === '/api/langs/probe' && method === 'POST') {
+      const body = await readJson(req);
+      const lang = String((body && body.lang) || '');
+      if (!LANGS[lang]) return sendJson(res, 400, { ok: false, error: '未知语言：' + lang });
+      const bin = String((body && body.path) || '').trim();
+      const r = probeLang(lang, bin);
+      return sendJson(res, 200, { ...r, configured: String(store.rawSettings()[lang + 'Path'] || '') });
+    }
+    if (p === '/api/langs/list' && method === 'GET') {
+      const lang = String(new URL(req.url, 'http://x').searchParams.get('lang') || '');
+      if (!LANGS[lang]) return sendJson(res, 400, { ok: false, error: '未知语言：' + lang });
+      return sendJson(res, 200, { ...(await listLangs(lang)), configured: String(store.rawSettings()[lang + 'Path'] || '') });
+    }
+    if (p === '/api/langs/status' && method === 'GET') {
+      return sendJson(res, 200, { langs: Object.keys(LANGS), workers: cpl.langStatus().workers });
     }
     if (p === '/api/ui' && (method === 'PUT' || method === 'PATCH')) {
       return sendJson(res, 200, store.setUi(await readJson(req)));

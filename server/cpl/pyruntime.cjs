@@ -580,6 +580,153 @@ function probePython(bin) {
   };
 }
 
+/* ---------------------------- 本机解释器清单 ---------------------------- */
+
+/** Windows 上枚举「装有 python.exe 的常见位置」，纯粹为了给用户一个可选列表。 */
+function scanPythonDirsWin() {
+  const out = [];
+  const push = (p) => { if (p) out.push(p); };
+  const versionNamed = (base) => {
+    let names = [];
+    try { names = fs.readdirSync(base); } catch { return; }
+    for (const n of names) {
+      if (!/^python/i.test(n)) continue;
+      push(path.join(base, n, 'python.exe'));
+      push(path.join(base, n, 'bin', 'python.exe'));
+    }
+  };
+  // 1) 各盘根目录下的 Python3xx / Python3xx-64 之类
+  for (const d of ['C', 'D', 'E', 'F', 'G', 'K']) {
+    const root = d + ':\\';
+    let names = [];
+    try { names = fs.readdirSync(root); } catch { continue; }
+    for (const n of names) {
+      if (!/^python/i.test(n)) continue;
+      push(path.join(root, n, 'python.exe'));
+    }
+  }
+  // 2) 官方安装器默认位置
+  for (const base of [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python'),
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Python'),
+    process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Python'),
+  ]) if (base) versionNamed(base);
+  // 3) 微软商店版（App Execution Alias）
+  const winApps = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps');
+  for (const n of ['python.exe', 'python3.exe']) push(path.join(winApps, n));
+  // 4) 宿主自带的解释器（就是「自动探测」最先命中的那个）
+  const bundled = path.join(process.env.USERPROFILE || '', '.workbuddy', 'binaries', 'python', 'versions');
+  let vers = [];
+  try { vers = fs.readdirSync(bundled); } catch { /* 没有就算了 */ }
+  for (const v of vers) push(path.join(bundled, v, 'python.exe'));
+  return out;
+}
+
+/** py 启动器登记的版本：`py -0p` 每行尾部就是完整路径 */
+function scanPyLauncher() {
+  const out = [];
+  try {
+    const r = spawnSync('py', ['-0p'], { timeout: 5000, windowsHide: true, encoding: 'utf8' });
+    const text = String((r && r.stdout) || '') + String((r && r.stderr) || '');
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/([A-Za-z]:\\[^\r\n]*?pythonw?\.exe)\s*$/i);
+      if (m) out.push(m[1].trim());
+    }
+  } catch { /* 没装 py 启动器 */ }
+  return out;
+}
+
+/**
+ * 列出本机可用的 Python，供设置页让用户挑。
+ * 每个候选都真跑一次 `-c` 拿实际版本（可信），但并发跑，否则串行要好几秒。
+ * 结果缓存 60 秒：用户连点「扫描」不会一遍遍重启解释器。
+ * @returns {Promise<{ok:boolean, items:Array, error?:string}>}
+ */
+let pyListCache = null; // { at:number, value:object }
+
+function listPythons() {
+  if (pyListCache && Date.now() - pyListCache.at < 60000) return Promise.resolve(pyListCache.value);
+  const win = process.platform === 'win32';
+
+  // 1) 先收集候选，按「目录」去重：同一目录只留最标准的那一个，
+  //    否则 Python314\python.exe / python3.exe / python3.14t.exe 会各占一行。
+  const cands = [];
+  const byKey = new Map();
+  const addCand = (bin) => {
+    if (!bin) return;
+    let key;
+    if (!/[\\/]/.test(bin)) {
+      key = 'cmd:' + bin.toLowerCase();
+      if (byKey.has(key)) return;
+      byKey.set(key, true);
+      cands.push({ bin, prio: 9 });
+      return;
+    }
+    if (!fs.existsSync(bin)) return;
+    const dir = path.dirname(bin).toLowerCase();
+    const name = path.basename(bin).toLowerCase();
+    if (/^pythonw\.exe$/.test(name)) return;
+    if (/^python3\.\d+t\.exe$/.test(name)) return; // free-threaded 变体，不单独列
+    key = 'dir:' + dir;
+    const prio = name === 'python.exe' ? 0 : name === 'python3.exe' ? 1 : 2;
+    const prev = byKey.get(key);
+    if (prev && prev.prio <= prio) return;
+    byKey.set(key, { bin, prio });
+    const slot = cands.find((c) => c.key === key);
+    if (slot) { slot.bin = bin; slot.prio = prio; } else cands.push({ key, bin, prio });
+  };
+
+  for (const c of (win ? CANDIDATES_WIN : CANDIDATES_NIX)) addCand(c);
+  if (win) {
+    for (const p of scanPyLauncher()) addCand(p);
+    for (const p of scanPythonDirsWin()) addCand(p);
+  }
+
+  // 2) 并发探测（命令名 + 绝对路径混着来，去重靠探测出来的真实路径）
+  const probeAsync = (bin) => new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(bin, ['-c', 'import sys;print(sys.executable);print("%d.%d.%d"%sys.version_info[:3])'],
+        { windowsHide: true, timeout: 10000 });
+    } catch { return resolve(null); }
+    let out = '';
+    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    child.on('error', () => resolve(null));
+    child.on('close', (code) => {
+      if (code !== 0) return resolve(null);
+      const lines = out.trim().split(/\r?\n/);
+      const exe = (lines[0] || '').trim();
+      const m = (lines[1] || '').trim().match(/^(\d+)\.(\d+)\.(\d+)/);
+      if (!exe || !m) return resolve(null);
+      resolve({ path: exe, version: m[0], major: Number(m[1]), minor: Number(m[2]), bin });
+    });
+  });
+
+  return Promise.all(cands.map((c) => probeAsync(c.bin))).then((rows) => {
+    // 3) 按目录再收一次：同一个安装目录只留一行，优先 python.exe，
+    //    否则 `py` 默认指向的 python3.14t.exe 会和 python.exe 各占一行。
+    const byDir = new Map();
+    for (const r of rows) {
+      if (!r) continue;
+      const full = path.resolve(r.path);
+      const dir = path.dirname(full).toLowerCase();
+      const name = path.basename(full).toLowerCase();
+      const prio = name === 'python.exe' ? 0 : name === 'python3.exe' ? 1 : 2;
+      const prev = byDir.get(dir);
+      if (prev && prev.prio <= prio) continue;
+      byDir.set(dir, { path: full, version: r.version, major: r.major, minor: r.minor, bin: r.bin, prio });
+    }
+    const items = [...byDir.values()]
+      .sort((a, b) => (b.major - a.major) || (b.minor - a.minor) || a.path.localeCompare(b.path))
+      .map(({ prio, ...rest }) => rest); // eslint-disable-line no-unused-vars
+    const value = items.length
+      ? { ok: true, items }
+      : { ok: false, items: [], error: '没有扫到可用的 Python，请手动填写解释器路径' };
+    pyListCache = { at: Date.now(), value };
+    return value;
+  });
+}
+
 /* ------------------------------- PyWorker ------------------------------- */
 
 class PyWorker {
@@ -766,5 +913,5 @@ class PyWorker {
 }
 
 module.exports = {
-  PyWorker, ensureRuntime, probePython, packageFiles, RUNTIME_REV, NAMESPACES,
+  PyWorker, ensureRuntime, probePython, listPythons, packageFiles, RUNTIME_REV, NAMESPACES,
 };

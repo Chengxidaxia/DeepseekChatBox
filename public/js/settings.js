@@ -278,56 +278,98 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
     voiceSel.value = settings.ttsVoice;
     voiceSel.addEventListener('change', () => saveSettings({ ttsVoice: voiceSel.value }));
 
-    /* ---------------------------- Python 解释器 ---------------------------- */
-    /* py 插件靠它跑：留空就按 python / python3 / py 逐个探测，
-     * 填了路径就只认它（找不到会明确报错，不会偷偷换一个版本）。 */
-    const pyPath = input('text', settings.pythonPath || '', {
-      placeholder: '留空自动探测；例如 K:\\Python314\\python.exe',
-      spellcheck: 'false',
-    });
-    pyPath.style.flex = '1';
-    const pyHelp = h('div', { class: 'help', text: '正在检查当前解释器…' });
-    const pyProbeBtn = h('button', { class: 'btn sm', type: 'button', text: '检测' });
-    const pyAutoBtn = h('button', { class: 'btn sm', type: 'button', text: '自动探测' });
-    const pyRow = h('div', { style: { display: 'flex', gap: '8px' } }, [pyPath, pyProbeBtn, pyAutoBtn]);
+    /* -------------------- 脚本解释器（python / lua / ruby） -------------------- */
+    /* 三种语言共用一套交互：留空 = 自动探测候选命令，填了路径 = 只认这个路径。
+     * 探测走服务端（真跑一次解释器取版本），找不到会明确报错，不会偷偷换版本。 */
+    const interpBlock = (opt) => {
+      const inp = input('text', settings[opt.key] || '', {
+        placeholder: opt.placeholder,
+        spellcheck: 'false',
+      });
+      inp.style.flex = '1';
+      const help = h('div', { class: 'help', text: '正在检查当前解释器…' });
+      const probeBtn = h('button', { class: 'btn sm', type: 'button', text: '检测' });
+      const autoBtn = h('button', { class: 'btn sm', type: 'button', text: '自动探测' });
+      const row = h('div', { style: { display: 'flex', gap: '8px' } }, [inp, probeBtn, autoBtn]);
 
-    const paintPython = (r) => {
-      if (r && r.ok) {
-        pyHelp.textContent = `可用 · ${r.path}${r.version ? '（Python ' + r.version + '）' : ''}`;
-        pyHelp.style.color = '';
-      } else {
-        pyHelp.textContent = `不可用 · ${(r && r.error) || '未知原因'}`;
-        pyHelp.style.color = 'var(--danger, #d9534f)';
-      }
+      const paint = (r) => {
+        if (r && r.ok) {
+          help.textContent = `可用 · ${r.path}${r.version ? `（${opt.label} ${r.version}）` : ''}`;
+          help.style.color = '';
+        } else {
+          help.textContent = `不可用 · ${(r && r.error) || '未知原因'}`;
+          help.style.color = 'var(--danger, #d9534f)';
+        }
+      };
+
+      const probe = async (bin, save) => {
+        help.textContent = '检测中…';
+        help.style.color = '';
+        try {
+          const res = await fetch(opt.api, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(opt.body(bin || '')),
+          });
+          /* 404/405 = 当前服务端进程还不认识这个接口（多半是重启前启动的旧进程），
+           * 这不是路径填错，别把它当解释器错误显示。 */
+          if (res.status === 404 || res.status === 405) {
+            let sv = '';
+            try { sv = (await (await fetch('/api/version')).json()).version || ''; } catch {}
+            help.textContent = `服务端未提供该接口（当前进程 v${sv || '?'}，重启程序后可用）`;
+            help.style.color = 'var(--danger, #d9534f)';
+            return;
+          }
+          const r = await res.json();
+          if (save) saveSettings({ [opt.key]: bin || '' });
+          paint(r);
+          if (save) toast(r.ok ? `已保存 ${opt.label} 解释器路径` : '已保存（该路径当前不可用）');
+        } catch (e) {
+          help.textContent = '检测失败：' + e.message;
+          help.style.color = 'var(--danger, #d9534f)';
+        }
+      };
+
+      inp.addEventListener('change', () => probe(inp.value.trim(), true));
+      probeBtn.addEventListener('click', () => probe(inp.value.trim(), true));
+      autoBtn.addEventListener('click', async () => {
+        inp.value = '';
+        saveSettings({ [opt.key]: '' });
+        await probe('', false);
+      });
+      // 打开设置就顺手探一次，避免「看着是空的以为没配」
+      probe(settings[opt.key] || '', false);
+
+      return {
+        field: field(`${opt.label} 解释器`, row, opt.help),
+        help: h('div', { class: 'field' }, [help]),
+      };
     };
-    const probePythonAt = async (bin, save) => {
-      pyHelp.textContent = '检测中…';
-      pyHelp.style.color = '';
-      try {
-        const res = await fetch('/api/python/probe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: bin || '' }),
-        });
-        const r = await res.json();
-        if (save) saveSettings({ pythonPath: bin || '' });
-        paintPython(r);
-        if (save) toast(r.ok ? '已保存 Python 解释器路径' : '已保存（该路径当前不可用）');
-      } catch (e) {
-        pyHelp.textContent = '检测失败：' + e.message;
-        pyHelp.style.color = 'var(--danger, #d9534f)';
-      }
-    };
-    pyPath.addEventListener('change', () => probePythonAt(pyPath.value.trim(), true));
-    pyProbeBtn.addEventListener('click', () => probePythonAt(pyPath.value.trim(), true));
-    pyAutoBtn.addEventListener('click', async () => {
-      await probePythonAt('', false);
-      pyPath.value = '';
-      saveSettings({ pythonPath: '' });
-      probePythonAt('', false);
+
+    const pyBlock = interpBlock({
+      key: 'pythonPath',
+      label: 'Python',
+      api: '/api/python/probe',
+      body: (bin) => ({ path: bin }),
+      placeholder: '留空自动探测；例如 K:////Python314////python.exe',
+      help: '运行 <code>scripts/*.py</code> 插件。留空按 <code>python</code> / <code>python3</code> / <code>py</code> 探测；<b>填了路径就只认它</b>。',
     });
-    // 打开设置就顺手探一次，避免「看着是空的以为没配」
-    probePythonAt(settings.pythonPath || '', false);
+    const luaBlock = interpBlock({
+      key: 'luaPath',
+      label: 'Lua',
+      api: '/api/langs/probe',
+      body: (bin) => ({ lang: 'lua', path: bin }),
+      placeholder: '留空自动探测；例如 K:////lua////bin////lua.exe',
+      help: '运行 <code>scripts/*.lua</code> 插件，支持 Lua 5.3 / 5.4 与 LuaJIT。',
+    });
+    const rbBlock = interpBlock({
+      key: 'rubyPath',
+      label: 'Ruby',
+      api: '/api/langs/probe',
+      body: (bin) => ({ lang: 'ruby', path: bin }),
+      placeholder: '留空自动探测；例如 K:////ruby////bin////ruby.exe',
+      help: '运行 <code>scripts/*.rb</code> 插件，需要 Ruby 3.0 以上。',
+    });
 
     return [
       section('接口与密钥', [
@@ -339,9 +381,16 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
         h('div', { class: 'field' }, [h('label', { text: t('language') }), langSeg]),
         field(t('ttsVoice'), voiceSel),
       ]),
-      section('Python 与插件脚本', [
-        field('Python 解释器', pyRow, '用于运行 <code>scripts/*.py</code> 插件。留空按 <code>python</code> / <code>python3</code> / <code>py</code> 自动探测；<b>填了路径就只认它</b>。改完在插件页点「重新加载」即生效，不必重启服务。'),
-        h('div', { class: 'field' }, [pyHelp]),
+      section('脚本解释器', [
+        pyBlock.field,
+        pyBlock.help,
+        luaBlock.field,
+        luaBlock.help,
+        rbBlock.field,
+        rbBlock.help,
+        h('div', { class: 'field' }, [
+          h('div', { class: 'help', html: '改完在插件页点「重新加载」即生效，不必重启服务。js / ts 插件在进程内运行，不需要解释器。' }),
+        ]),
       ]),
       section('其它', [
         switchRow(t('mock'), t('mockHelp'), settings.mock, (v) => {
