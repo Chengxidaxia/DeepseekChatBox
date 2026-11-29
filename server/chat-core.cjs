@@ -71,7 +71,8 @@ function webSystemPrompt({ search, read }) {
   return lines.join('\n');
 }
 
-function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, tokenize = null, mockBase = 'http://127.0.0.1' }) {
+function createChatCore({ store, tools, log = console.log, debug = null, fetchImpl = fetch, tokenize = null, mockBase = 'http://127.0.0.1' }) {
+  const dbg = typeof debug === 'function' ? debug : log;
   const estimateTokens = (text) => {
     if (typeof tokenize === 'function') return tokenize(String(text ?? '')).count;
     return Math.ceil(String(text ?? '').length / 1.6);
@@ -398,7 +399,7 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
 
     const url = upstreamUrl(beta);
     const t0 = Date.now();
-    log(`[upstream] POST ${url} model=${body.model} msgs=${(body.messages || []).length} tools=${(body.tools || []).length} stream=true`);
+    dbg(`[upstream] POST ${url} model=${body.model} msgs=${(body.messages || []).length} tools=${(body.tools || []).length} stream=true`);
     if (process.env.DS_DEBUG_PAYLOAD) {
       log('[upstream] roles: ' + (body.messages || []).map((m) => m.role).join(','));
     }
@@ -417,7 +418,7 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
       log(`[upstream] ${r.status} 失败 ${Date.now() - t0}ms：${friendlyError(r.status, text)}`);
       throw new ChatError('HTTP', friendlyError(r.status, text), r.status, retryable);
     }
-    log(`[upstream] ${r.status} 首字节 ${Date.now() - t0}ms`);
+    dbg(`[upstream] ${r.status} 首字节 ${Date.now() - t0}ms`);
     if (!r.body) throw new ChatError('UPSTREAM', '上游没有返回响应体', 0, false);
 
     const acc = { usage: null, finishReason: null, title: null, refusal: null, annotations: null, serverToolCalls: [], toolAcc: new Map() };
@@ -484,7 +485,7 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
     }
 
     const u = acc.usage || {};
-    log(`[upstream] 完成 ${Date.now() - t0}ms finish=${acc.finishReason || '-'} in=${u.prompt_tokens || 0} out=${u.completion_tokens || 0} hit=${u.prompt_cache_hit_tokens || 0}`);
+    dbg(`[upstream] 完成 ${Date.now() - t0}ms finish=${acc.finishReason || '-'} in=${u.prompt_tokens || 0} out=${u.completion_tokens || 0} hit=${u.prompt_cache_hit_tokens || 0}`);
     const toolCalls = [...acc.toolAcc.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.function.name, arguments: tc.function.arguments || '{}' } }))
@@ -507,7 +508,7 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
     delete body.stream_options;
     const url = upstreamUrl(false);
     const t0 = Date.now();
-    log(`[upstream] POST ${url} model=${body.model} msgs=${(body.messages || []).length} 非流式`);
+    dbg(`[upstream] POST ${url} model=${body.model} msgs=${(body.messages || []).length} 非流式`);
     let r;
     try {
       r = await fetchImpl(url, { method: 'POST', headers: { ...authHeaders(), accept: 'application/json' }, body: JSON.stringify(body), signal });
@@ -521,7 +522,7 @@ function createChatCore({ store, tools, log = console.log, fetchImpl = fetch, to
       log(`[upstream] ${r.status} 失败 ${Date.now() - t0}ms：${friendlyError(r.status, text)}`);
       throw new ChatError('HTTP', friendlyError(r.status, text), r.status, r.status === 429 || r.status >= 500);
     }
-    log(`[upstream] ${r.status} 完成 ${Date.now() - t0}ms`);
+    dbg(`[upstream] ${r.status} 完成 ${Date.now() - t0}ms`);
     let json;
     try { json = JSON.parse(text); } catch { throw new ChatError('UPSTREAM', '上游返回非 JSON', 0, true); }
     return json;

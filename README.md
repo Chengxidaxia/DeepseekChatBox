@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.17.2**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.17.3**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -645,6 +645,7 @@ deepseek-chatbox/
 ├─ server.mjs              静态服务 + 服务端存储 API + /api/ds/* 代理 + /api/mock/* 演示
 ├─ server/store-core.cjs   存储核心（原子写、备份、附件、Key 掩码），源码版与便携版共用
 ├─ server/tools-core.cjs   内置工具兼容入口：把内置插件交给 CPL、返回注册表视图（实现不在这里）
+├─ server/log.cjs          统一日志（文件 trace 全量 + 窗口按级别）
 ├─ server/chat-core.cjs    对话请求构建 + 上游流式客户端（SSE 解析、错误归一）
 ├─ server/chat-run.cjs     agent loop：轮次、工具执行、eval 委托、落盘、孤儿恢复
 ├─ server/sse.cjs          下行 SSE 写入器（头 / 心跳 / 事件序列化）
@@ -680,7 +681,8 @@ deepseek-chatbox/
 │  └─ builtin-tools.md     44 个内置工具清单
 ├─ data/                   运行时生成：设置 / 对话 / 附件 / 备份
 ├─ package.json
-├─ scripts/check.mjs       一键自检（语法 / 元数据 / 起服务实测 / 仓库状态），见 §3.1
+├─ .github/workflows/nightly.yml  每夜构建（artifact + nightly prerelease），见 §3.3
+├─ scripts/check.mjs       一键自检（语法 / 元数据 / 起服务实测 / 仓库状态），见 §3.2
 ├─ scripts/gen-docs.mjs    生成 CPL 文档（docs/ 与 GitHub Wiki 同源）
 ├─ 启动.bat                纯 ASCII + CRLF（chcp 65001 让程序中文日志正常显示），双击即用（源码版）
 ├─ DeepSeekChatBox-portable.zip   便携版压缩包（38.1 MB）
@@ -717,20 +719,34 @@ deepseek-chatbox/
 
 ---
 
-### 3.1 窗口日志（v1.17.3）
+### 3.1 日志（窗口 + 文件）
 
-启动窗口（源码版 `启动.bat` / 便携版 exe）默认就打印完整链路，出问题先看这里：
+两个通道，互不影响：
 
-| 前缀 | 内容 |
-|---|---|
-| `[http]` | 每个 `/api/*` 请求：方法、路径、状态码、耗时、请求序号；被中断标「已中断」 |
-| `[chat]` | 对话运行：开始（mode / 会话 / 模型）、每轮请求（消息数 / 工具数）、轮次完成（finish / 正文字数 / 工具数）、结束（轮次 / 总耗时 / 上下行 token） |
-| `[upstream]` | 上游调用：请求摘要、状态码、首字节延迟、完成耗时与 usage、失败原因 |
-| `[tool]` | 工具调用：名称、参数摘要、成功/失败、耗时、输出字数 |
-| `[cpl]` `[schedule]` | 插件加载与定时任务 |
+- **文件**：`data/logs/app-YYYY-MM-DD.log`，永远记 `trace` 全量，按天分文件，**永久保留不删除**。
+- **窗口**：按 `--log-level` 过滤，默认 `info`（够看懂发生了什么，又不刷屏）。
 
-- 静态资源（`/js` `/css` `/assets`）默认不打印，加 `--verbose` 启动才显示，避免刷屏。
-- 设 `DS_DEBUG_PAYLOAD=1` 会把每轮消息角色序列也打出来（排查「历史缺 tool」这类问题用）。
+| 前缀 | 窗口 | 内容 |
+|---|---|---|
+| `[http]` | info（`/api/*` 与页面导航） | 方法、路径、状态码、耗时、**来源 IP**、UA、请求序号；被中断标「已中断」。静态资源进文件（trace） |
+| `[lan]` | info | 局域网口令：链接通过 / 口令正确 / 口令错误 / 被锁定 / 未授权返回登录页，全部带来源 IP |
+| `[chat]` | info | 运行开始（mode/会话/模型）、结束（轮次/耗时/token）；每轮请求与轮次完成进文件（debug） |
+| `[upstream]` | info 仅失败 | 请求摘要、首字节、完成、usage 全进文件（debug）；4xx/5xx 在窗口可见 |
+| `[tool]` | info | 工具名、成功/失败、耗时、输出字数；参数摘要进文件（debug） |
+| `[sse]` | 文件（trace） | 每个下发事件（正文/思考逐 token，不记） |
+| `[store]` | 文件（debug） | 每次写盘的文件名与字节数、保存会话条数、改设置、备份 |
+| `[cpl]` `[schedule]` | info | 插件加载、定时任务 |
+
+用法：
+
+```bash
+node server.mjs --log-level debug     # 窗口也看每轮请求、上游细节、写盘
+node server.mjs --log-level trace     # 窗口看全部（含静态资源、SSE 事件），很吵
+LOG_LEVEL=debug node server.mjs       # 同上，环境变量形式
+```
+
+- 别人用手机/另一台电脑访问时，窗口会留一行 `[http] GET / 401 ... ip=192.168.1.23 ua="Mozilla/5.0 (iPhone...)"`，谁来过、从哪个地址来的一目了然。
+- 便携版 exe 同样支持 `--log-level`，日志目录在 `exe 同级 data/logs/`。
 
 ### 3.2 一键自检（改完代码跑这一条就够）
 
@@ -751,6 +767,16 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 - 退出码：`0` 全过（允许 WARN），`1` 有 FAIL。提交 / 发版前必须 0 FAIL。
 - WARN 是「需要人看一眼」的提示（未提交、没打 tag、zip 落后），不阻塞。
 - 服务端自检用的临时 `--data-dir`，不会动到 `data/` 里的真实会话与 Key。
+
+
+### 3.3 每夜构建
+
+`.github/workflows/nightly.yml` 每天 UTC 19:00（北京 03:00）在 `windows-latest` 上构建，也可手动 `workflow_dispatch`：
+
+- 先跑 `node scripts/check.mjs --fast`，语法/元数据不过就不出包。
+- 产出 `DeepSeekChatBox-portable.zip`（exe + 说明）与 `DeepSeekChatBox-green.zip`（源码 + 当前 `node.exe`）。
+- 同时挂到该次 run 的 artifact（保留 90 天）与覆盖式 `nightly` prerelease（固定下载链接）。
+- `nightly` 永远标记 prerelease，不占 latest；正式版仍由 `release.py` 打版本 tag。
 
 ---
 

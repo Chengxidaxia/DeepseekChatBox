@@ -59,17 +59,37 @@ function logStamp() {
     ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + ' ' + tz;
 }
 
-function log(...a) {
-  console.log('[' + logStamp() + ']', ...a);
+/* ---------------- 日志：文件记全量，窗口按级别 ---------------- */
+const { createLogger } = require('./server/log.cjs');
+const LOG_LEVEL = String(argVal('--log-level') || process.env.LOG_LEVEL || 'info');
+const logger = createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL });
+function log(...a) { logger.info(...a); }
+function logDebug(...a) { logger.debug(...a); }
+function logTrace(...a) { logger.trace(...a); }
+
+/* 来源 IP：优先 x-forwarded-for（反代），其次 socket */
+function clientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const raw = xff || (req.socket && req.socket.remoteAddress) || '';
+  return raw.replace(/^::ffff:/, '') || '-';
 }
 
-/* 请求日志：默认记全部 /api/*，静态资源只在 --verbose 时记，避免刷屏。
- * 不记的话出问题时窗口里只有启动那几行，等于没有日志。 */
-const VERBOSE_HTTP = process.argv.includes('--verbose');
+/* 请求日志：
+ *   - /api/* 和「页面导航」（Accept 含 text/html）记 info，带来源 IP / UA
+ *   - 其余静态资源记 trace（都在文件里，窗口默认不看）
+ * 别人用手机打开页面时，窗口至少要留下「谁、从哪个 IP 来的」这一行。 */
 let reqSeq = 0;
-function logHttp(reqId, method, pathname, status, ms, aborted) {
-  if (!pathname.startsWith('/api/') && !VERBOSE_HTTP) return;
-  log(`[http] ${method} ${pathname} ${status} ${ms}ms${aborted ? ' 已中断' : ''}${reqId ? '  #' + reqId : ''}`);
+function logHttp(req, reqId, method, pathname, status, ms, aborted) {
+  // 页面导航：Accept 声明要 html，或直接就是个页面路径（有些客户端不带 Accept）
+  const isNav = method === 'GET' && (/text\/html/i.test(String(req.headers.accept || '')) || pathname === '/' || /\.html?$/i.test(pathname));
+  // 接口类：/api/* 与 /__lan 这种内部端点
+  const isApiLike = pathname.startsWith('/api/') || pathname.startsWith('/__');
+  const line = `[http] ${method} ${pathname} ${status} ${ms}ms ip=${clientIp(req)}`
+    + (req.headers['user-agent'] ? ` ua="${String(req.headers['user-agent']).slice(0, 70)}"` : '')
+    + (aborted ? ' 已中断' : '')
+    + (reqId ? '  #' + reqId : '');
+  if (isApiLike || isNav) logger.info(line);
+  else logger.trace(line);
 }
 
 // 版本号以服务端 package.json 为唯一真源；前端不再硬编码，统一通过 /api/version 读取。
@@ -85,7 +105,7 @@ try {
 
 let store;
 try {
-  store = createStore({ dataDir: DATA_DIR, log });
+  store = createStore({ dataDir: DATA_DIR, log, debug: logDebug });
 } catch (e) {
   console.error('\n[致命] 无法创建数据目录：' + DATA_DIR);
   console.error('  ' + e.message);
@@ -264,6 +284,7 @@ const chatCore = createChatCore({
   store,
   tools,
   log,
+  debug: logDebug,
   tokenize: (t) => tokenizerCore.tokenize(String(t ?? '')),
   mockBase: `http://127.0.0.1:${PORT}`,
 });
@@ -274,6 +295,8 @@ const chatRuns = createChatRuns({
   cpl,
   core: chatCore,
   log,
+  debug: logDebug,
+  trace: logTrace,
   maxRounds: Number(store.rawSettings().maxToolRounds) || 1024,
 });
 chatRunsRef = chatRuns;
@@ -662,7 +685,7 @@ const requestHandler = async (req, res) => {
   const flushLog = (aborted) => {
     if (logged) return;
     logged = true;
-    logHttp(reqId, method, p, res.statusCode, Date.now() - reqT0, aborted);
+    logHttp(req, reqId, method, p, res.statusCode, Date.now() - reqT0, aborted);
   };
   res.on('finish', () => flushLog(false));
   res.on('close', () => flushLog(!res.writableEnded));
@@ -1032,6 +1055,7 @@ cpl.boot()
 server.listen(PORT, HOST, () => {
   log(`DeepSeek Chatbox 运行中: ${SCHEME}://127.0.0.1:${PORT}`);
   log(`数据目录: ${store.dir}`);
+  log(`日志: ${logger.dir}（全量 trace，永久保留；窗口级别 ${LOG_LEVEL}）`);
   log(`API Key: ${store.getApiKey() ? '已配置（服务端）' : '未配置'}${ENV_KEY ? ' [环境变量]' : ''}`);
   if (tlsOpts) log('传输：HTTPS（自签证书，首次访问浏览器会提示不安全，点「继续」即可）');
   else if (USE_HTTPS) log('传输：HTTP（HTTPS 启动失败，已退回）');

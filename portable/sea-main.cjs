@@ -163,7 +163,7 @@ const DATA_DIR = path.resolve(
 
 let store;
 try {
-  store = _createStore({ dataDir: DATA_DIR, log: (...a) => console.log('[store]', ...a) });
+  store = _createStore({ dataDir: DATA_DIR, log: (...a) => seaLog('[store]', ...a), debug: (...a) => seaDebug('[store]', ...a) });
 } catch (e) {
   console.error('\n[FATAL] Cannot create data directory: ' + DATA_DIR);
   console.error('        ' + e.message);
@@ -294,6 +294,7 @@ const tools = _createTools({ store, log: (...a) => seaLog('[tools]', ...a), data
 const chatCore = _chatCoreMod.createChatCore({
   store, tools,
   log: (...a) => seaLog(...a),
+  debug: (...a) => seaDebug(...a),
   tokenize: (t) => {
     const r = globalThis.__dsTokenize ? globalThis.__dsTokenize(String(t ?? '')) : null;
     return { count: r?.count ?? Math.ceil(String(t ?? '').length / 1.6) };
@@ -306,6 +307,8 @@ chatCoreRef = chatCore;
 const chatRuns = _chatRunMod.createChatRuns({
   store, cpl, core: chatCore,
   log: (...a) => seaLog(...a),
+  debug: (...a) => seaDebug(...a),
+  trace: (...a) => seaTrace(...a),
   maxRounds: Number(store.rawSettings().maxToolRounds) || 1024,
 });
 chatRunsRef = chatRuns;
@@ -531,19 +534,31 @@ const MOCK_MODELS = {
 };
 
 /* -------------------------------- 路由 -------------------------------- */
-const pad2 = (n) => String(n).padStart(2, '0');
-function seaStamp() {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-}
-function seaLog(...args) { console.log('[' + seaStamp() + ']', ...args); }
+const _logMod = globalThis.__CPL_LOG || require('../server/log.cjs');
+const LOG_LEVEL = String(argVal('--log-level') || process.env.LOG_LEVEL || 'info');
+const seaLogger = _logMod.createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL });
+function seaLog(...args) { seaLogger.info(...args); }
+function seaDebug(...args) { seaLogger.debug(...args); }
+function seaTrace(...args) { seaLogger.trace(...args); }
 
-/* 请求日志：默认记全部 /api/*，静态资源只在 --verbose 时记 */
-const VERBOSE_HTTP = process.argv.includes('--verbose');
+/* 请求日志：/api/* 与页面导航记 info（带来源 IP / UA），其余静态资源记 trace */
+function seaClientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const raw = xff || (req.socket && req.socket.remoteAddress) || '';
+  return raw.replace(/^::ffff:/, '') || '-';
+}
 let reqSeq = 0;
-function seaLogHttp(reqId, method, pathname, status, ms, aborted) {
-  if (!pathname.startsWith('/api/') && !VERBOSE_HTTP) return;
-  seaLog(`[http] ${method} ${pathname} ${status} ${ms}ms${aborted ? ' 已中断' : ''}${reqId ? '  #' + reqId : ''}`);
+function seaLogHttp(req, reqId, method, pathname, status, ms, aborted) {
+  // 页面导航：Accept 声明要 html，或直接就是个页面路径（有些客户端不带 Accept）
+  const isNav = method === 'GET' && (/text\/html/i.test(String(req.headers.accept || '')) || pathname === '/' || /\.html?$/i.test(pathname));
+  // 接口类：/api/* 与 /__lan 这种内部端点
+  const isApiLike = pathname.startsWith('/api/') || pathname.startsWith('/__');
+  const line = `[http] ${method} ${pathname} ${status} ${ms}ms ip=${seaClientIp(req)}`
+    + (req.headers['user-agent'] ? ` ua="${String(req.headers['user-agent']).slice(0, 70)}"` : '')
+    + (aborted ? ' 已中断' : '')
+    + (reqId ? '  #' + reqId : '');
+  if (isApiLike || isNav) seaLogger.info(line);
+  else seaLogger.trace(line);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -557,7 +572,7 @@ const server = http.createServer(async (req, res) => {
   const flushLog = (aborted) => {
     if (logged) return;
     logged = true;
-    seaLogHttp(reqId, method, p, res.statusCode, Date.now() - reqT0, aborted);
+    seaLogHttp(req, reqId, method, p, res.statusCode, Date.now() - reqT0, aborted);
   };
   res.on('finish', () => flushLog(false));
   res.on('close', () => flushLog(!res.writableEnded));
@@ -849,6 +864,7 @@ cpl.boot()
       console.log('  DeepSeek Chatbox ' + VERSION + (IS_SEA ? ' (portable)' : ' (source)'));
       console.log('  URL: http://127.0.0.1:' + port + '/');
       console.log('  Data dir: ' + store.dir);
+      console.log('  Logs    : ' + seaLogger.dir + '  (full trace, kept forever; console level ' + LOG_LEVEL + ')');
       if (LAN_OPEN) {
         const ips = lanAddresses();
         console.log('  ---- Phone access (same WiFi) ----');

@@ -54,9 +54,11 @@ function chainTail(conv) {
 }
 
 function createChatRuns({
-  store, cpl, core, log = console.log,
+  store, cpl, core, log = console.log, debug = null, trace = null,
   delegateTimeoutMs = 30000, maxRounds = 1024, maxConcurrent = 3, processKey = null,
 }) {
+  const dbg = typeof debug === 'function' ? debug : log;
+  const trc = typeof trace === 'function' ? trace : dbg;
   const secret = processKey || crypto.randomBytes(32);
   const runs = new Map();            // runId -> Run（结束后保留 30 分钟）
   const byConv = new Map();          // convId -> runId（仅运行中）
@@ -74,6 +76,10 @@ function createChatRuns({
 
   function pushEvent(run, name, data) {
     const payload = { runId: run.runId, ...data };
+    // 正文/思考是逐 token 的，只进文件太吵；其余事件打 trace 便于对齐前端表现
+    if (name !== 'content' && name !== 'reasoning') {
+      trc(`[sse] ${run.logTag} ${name}` + (data?.round ? ` 第${data.round}轮` : ''));
+    }
     run.lastEventAt = nowMs();
     if (run.sink && !run.sink.closed) run.sink.event(name, payload);
     try { cpl?.emitEvent?.('chat:event', { event: name, ...payload }); } catch { /* 订阅者自己的错 */ }
@@ -206,7 +212,7 @@ function createChatRuns({
         foundTools,
       });
       run.systemPrompt = built.payload.messages.find((m) => m.role === 'system')?.content || '';
-      log(`[chat] ${run.logTag} 第 ${round} 轮请求 msgs=${built.payload.messages.length} tools=${(built.payload.tools || []).length} model=${built.payload.model}`);
+      dbg(`[chat] ${run.logTag} 第 ${round} 轮请求 msgs=${built.payload.messages.length} tools=${(built.payload.tools || []).length} model=${built.payload.model}`);
 
       // 允许 hook 改请求体
       const afterBuild = await emitHook('request.after_build', { convId: conv.id, payload: built.payload, round });
@@ -309,7 +315,7 @@ function createChatRuns({
       await emitHook('response.finish_reason', { finishReason: finalMsg.finishReason, round });
       await emitHook('model.after_call', { model: built.payload.model, round, usage: result.usage, ok: true });
 
-      log(`[chat] ${run.logTag} 第 ${round} 轮完成 finish=${finalMsg.finishReason || '-'} 正文=${(finalMsg.content || '').length} 字 工具=${(finalMsg.toolCalls || []).length}`);
+      dbg(`[chat] ${run.logTag} 第 ${round} 轮完成 finish=${finalMsg.finishReason || '-'} 正文=${(finalMsg.content || '').length} 字 工具=${(finalMsg.toolCalls || []).length}`);
       pushEvent(run, 'round.end', {
         round, assistantId, finishReason: finalMsg.finishReason,
         toolCalls: finalMsg.toolCalls, usage: finalMsg.usage,
@@ -332,7 +338,7 @@ function createChatRuns({
         const name = call.function?.name || 'unknown';
         const args = call.function?.arguments || '{}';
         pushEvent(run, 'tool.call', { round, callId, name, args });
-        log(`[tool] ${run.logTag} ${name} 开始 (${String(args).slice(0, 120)})`);
+        dbg(`[tool] ${run.logTag} ${name} 开始 (${String(args).slice(0, 120)})`);
         const t0 = nowMs();
         let out;
         try {

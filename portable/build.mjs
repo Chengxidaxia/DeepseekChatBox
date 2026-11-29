@@ -108,6 +108,7 @@ const CPL_MODS = {
   'tokenizer-core': 'server/tokenizer-core.cjs',
   /* 服务端对话链路：入口直接取用（见下面的 globalThis.__CPL_* 暴露） */
   sse: 'server/sse.cjs',
+  log: 'server/log.cjs',
   toolpick: 'server/toolpick.cjs',
   'chat-core': 'server/chat-core.cjs',
   'chat-run': 'server/chat-run.cjs',
@@ -156,6 +157,7 @@ ${cplDefs}
   globalThis.__CPL_TOOLSET = __load('index');
   globalThis.__CPL_BUILTIN_PLUGIN = __load('tools.plugin');
   globalThis.__CPL_SSE = __load('sse');
+  globalThis.__CPL_LOG = __load('log');
   globalThis.__CPL_TOOLPICK = __load('toolpick');
   globalThis.__CPL_CHAT_CORE = __load('chat-core');
   globalThis.__CPL_CHAT_RUN = __load('chat-run');

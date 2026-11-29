@@ -149,6 +149,7 @@ function createLan({ dataDir, log }) {
       // 带口令的链接：校验通过后种 cookie 并跳转到同一路径（去掉 k，避免留在历史记录里）
       const k = url.searchParams.get('k');
       if (k && same(k, TOKEN)) {
+        log(`[lan] ${ipOf(req) || clientIpFallback(req)} 用链接口令通过`);
         const rest = new URLSearchParams(url.searchParams);
         rest.delete('k');
         const qs = rest.toString();
@@ -164,6 +165,7 @@ function createLan({ dataDir, log }) {
       const ip = ipOf(req);
       const wait = lockLeft(ip);
       if (wait > 0) {
+        log(`[lan] ${ip} 被锁定，剩余 ${wait}s`);
         res.writeHead(429, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(loginPage(`尝试次数过多，请 ${wait} 秒后再试`));
         return true;
@@ -174,6 +176,7 @@ function createLan({ dataDir, log }) {
         let body = {};
         try { body = JSON.parse(await readBody(req)); } catch {}
         if (same(body && body.token, TOKEN)) {
+          log(`[lan] ${ip} 口令正确`);
           res.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',
             'set-cookie': `${COOKIE}=${TOKEN}; Path=/; Max-Age=${COOKIE_MAX_AGE}; SameSite=Lax; HttpOnly`,
@@ -182,10 +185,12 @@ function createLan({ dataDir, log }) {
           return res.end(JSON.stringify({ ok: true })), true;
         }
         noteFail(ip);
+        log(`[lan] ${ip} 口令错误`);
         res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(JSON.stringify({ ok: false, error: '口令不正确' })), true;
       }
 
+      log(`[lan] ${ip} 未授权，返回登录页 ${url.pathname}`);
       res.writeHead(401, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
@@ -195,6 +200,11 @@ function createLan({ dataDir, log }) {
       return true;
     },
   };
+}
+
+function clientIpFallback(req) {
+  const raw = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || (req.socket && req.socket.remoteAddress) || '';
+  return raw.replace(/^::ffff:/, '') || '-';
 }
 
 module.exports = { createLan };

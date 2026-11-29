@@ -126,7 +126,8 @@ function keyDecrypt(stored) {
   return Buffer.from(dpapiTransform('unprotect', String(stored).slice(KEY_ENC_PREFIX.length)), 'base64').toString('utf8');
 }
 
-function createStore({ dataDir, log = console.log }) {
+function createStore({ dataDir, log = console.log, debug = null }) {
+  const dbg = typeof debug === 'function' ? debug : () => {};
   const dir = dataDir;
   const attachmentsDir = path.join(dir, 'attachments');
   const backupsDir = path.join(dir, 'backups');
@@ -151,8 +152,10 @@ function createStore({ dataDir, log = console.log }) {
   }
 
   function writeAtomic(file, obj) {
+    const body = JSON.stringify(obj, null, 1);
+    dbg(`[store] 写 ${path.basename(file)} ${body.length}B`);
     const tmp = file + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 1), 'utf8');
+    fs.writeFileSync(tmp, body, 'utf8');
     fs.renameSync(tmp, file);
   }
 
@@ -236,6 +239,7 @@ function createStore({ dataDir, log = console.log }) {
   }
 
   function saveConversations() {
+    dbg(`[store] 保存会话 ${conversations.length} 条`);
     backupConversations();
     writeAtomic(convsFile, conversations);
   }
@@ -263,6 +267,7 @@ function createStore({ dataDir, log = console.log }) {
     },
     patchSettings(patch) {
       if (patch && typeof patch === 'object') {
+        dbg('[store] 改设置 ' + Object.keys(patch).join(','));
         for (const [k, v] of Object.entries(patch)) {
           if (k === 'hasKey' || k === 'keyPreview') continue;
           if (k === 'apiKey') {
@@ -553,6 +558,7 @@ function createStore({ dataDir, log = console.log }) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       const tag = String(note || '').replace(/[^\w-]/g, '').slice(0, 20);
       const name = `conversations-${stamp}${tag ? '-' + tag : ''}.json`;
+      dbg('[store] 手动备份 ' + name);
       const file = path.join(backupsDir, name);
       fs.copyFileSync(convsFile, file);
       trimBackups();
