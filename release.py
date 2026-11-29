@@ -119,6 +119,17 @@ def bump(ver: str) -> None:
         write(pkg, n)
         print(OK, 'package.json')
 
+    # 唯一版本号（uniqueVersion）随 version 重新生成：ULL，规则 MAJOR*1e9+MINOR*1e6+PATCH*1e3。
+    # 插件依赖里写 cdcp@>=1016003000:current_time 这种条件时靠它比较，忘了改会让新版本「版本条件不满足」。
+    gen_uv = os.path.join(ROOT, 'scripts', 'gen-unique-version.mjs')
+    if os.path.exists(gen_uv):
+        r = sh([node_bin(), 'scripts/gen-unique-version.mjs'])
+        for l in (r.stdout or '').splitlines():
+            if 'uniqueVersion' in l:
+                print(OK, l.strip())
+    else:
+        print(WARN, 'scripts/gen-unique-version.mjs 不存在，跳过 uniqueVersion 生成')
+
     # 前端 public/js/version.js 不再硬编码版本号：版本真源只在后端
     # （package.json + 便携版 sea-main.cjs），前端运行时经 /api/version 读取。
 
