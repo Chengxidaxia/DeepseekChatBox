@@ -60,6 +60,7 @@ function cloudToPlugin(pkg, enabled = true) {
   const methods = pkg.methods || [];
   return {
     id: m.ns, name: m.name, version: m.version, uniqueVersion: m.uniqueVersion,
+    uniqueVersionDerived: Boolean(m.uniqueVersionDerived),
     description: m.description, author: m.author, homepage: m.homepage, license: m.license,
     keywords: m.keywords || [], permissions: m.permissions || [],
     requires: m.requires || [], loadAfter: m.loadAfter || [], loadBefore: m.loadBefore || [],
@@ -412,7 +413,8 @@ export function pluginsTab({ onChanged, back = '/' } = {}) {
         ].filter(Boolean).join(' · ') || '声明式（无代码）';
     const metaRows = [
       kv('标识', `${p.id}@${p.uniqueVersion}`),
-      kv('语义版本', p.version || '未标注'),
+      kv('语义版本', p.version ? `v${p.version}` : '未标注（只能被纯数字条件引用）'),
+      kv('唯一版本号', `${p.uniqueVersion}${p.uniqueVersionDerived ? '（由 version 派生）' : ''}`),
       kv('许可', p.license || '未注明'),
       kv('实现', impl),
       kv('接口', `工具 ${counts.tools || 0} · Hook ${counts.hooks || 0} · API ${counts.apis || 0} · UI ${counts.ui || 0}`),

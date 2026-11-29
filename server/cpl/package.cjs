@@ -10,7 +10,7 @@
  *   fav.png        图标
  */
 
-const { tryParseId, tryParseRef, RESERVED_NS } = require('./ids.cjs');
+const { tryParseId, tryParseRef, RESERVED_NS, uniqueVersionOf } = require('./ids.cjs');
 const { HOOK_MAP, API_MAP } = require('./catalog.cjs');
 
 const MANIFEST = 'data.json';
@@ -82,16 +82,33 @@ function parsePackage(fileMap, opt = {}) {
   if (!NS_RE.test(ns)) fail(`插件 id 含非法字符：${ns}（只允许字母数字 _ . -，且不能以数字开头）`);
   if (RESERVED_NS.has(ns)) fail(`插件 id 不能使用保留命名空间：${ns}`);
 
-  if (raw.uniqueVersion === undefined && raw.unique_version === undefined) {
-    fail('data.json 缺少 uniqueVersion（唯一版本号，无符号整数）');
+  /* 版本：version（普通语义版本）与 uniqueVersion（唯一版本号）都能用，
+   * 但**至少要给一个**。只给 version 时 uniqueVersion 由它派生，
+   * 避免插件作者为了一个纯数字去手算。 */
+  const versionText = String(raw.version ?? raw.pluginVersion ?? '').trim();
+  const hasUnique = raw.uniqueVersion !== undefined && raw.uniqueVersion !== null
+    && raw.uniqueVersion !== '' || (raw.unique_version !== undefined && raw.unique_version !== null && raw.unique_version !== '');
+  if (!versionText && !hasUnique) {
+    fail('data.json 缺少 version（普通版本号，如 1.0.0）；uniqueVersion 可选，只写 version 时会自动派生');
   }
-  const uniqueVersion = normalizeUll(raw.uniqueVersion ?? raw.unique_version, 'uniqueVersion');
+  if (versionText && !/^\d+\.\d+\.\d+$/.test(versionText)) {
+    fail(`version 必须写成 MAJOR.MINOR.PATCH（如 1.0.0）：${versionText}`);
+  }
+  let uniqueVersion;
+  if (hasUnique) {
+    uniqueVersion = normalizeUll(raw.uniqueVersion ?? raw.unique_version, 'uniqueVersion');
+  } else {
+    try { uniqueVersion = uniqueVersionOf(versionText); }
+    catch (e) { fail(`由 version 派生 uniqueVersion 失败：${e.message}`); }
+  }
 
   const name = String(raw.name || ns).trim().slice(0, 60);
   const meta = {
     ns,
     uniqueVersion,
-    version: String(raw.version || '').trim(),
+    version: versionText,
+    /* 只写了 version、没写 uniqueVersion 时标记一下，插件页/日志可以提示是派生值 */
+    uniqueVersionDerived: !hasUnique && Boolean(versionText),
     name,
     description: String(raw.description || '').slice(0, 800),
     author: String(raw.author || '').slice(0, 120),
