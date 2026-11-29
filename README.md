@@ -300,7 +300,7 @@ myplugin.zip
 
 - `@` 与版本条件必须**同时出现或同时省略**
 - 版本号是 **unsigned long long**（与语义版本无关，用 BigInt 比较）；`@` 后既可以写纯数字，
-  也可以写 **3 段式 `MAJOR.MINOR.PATCH`**，解析时按 `MAJOR 1 位 + MINOR 3 位 + PATCH 2 位` 折成同一个数
+  也可以写 **3 段式 `MAJOR.MINOR.PATCH`**（v1.16.4 起），解析时按 `MAJOR 1 位 + MINOR 3 位 + PATCH 2 位` 折成同一个数
   （`1.16.3` → `101603`），两种写法完全等价
 - 版本条件在**调用侧真的会校验**：工具 / API / hook 解析时都会比对目标的 `uniqueVersion`，
   比如 `demo@>999:foo` 当前是 `13520` 就会失败并明确告诉你「版本条件不满足：…（当前 uniqueVersion 13520）」，
