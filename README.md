@@ -1,5 +1,7 @@
 # DeepSeek Chatbox
 
+> 当前版本 **v1.16.4**（版本号与唯一版本号规则见 §9）
+
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
 - 前端：原生 ES Module + 本地化依赖（marked / highlight.js / KaTeX / Mermaid）
