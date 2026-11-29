@@ -278,6 +278,57 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
     voiceSel.value = settings.ttsVoice;
     voiceSel.addEventListener('change', () => saveSettings({ ttsVoice: voiceSel.value }));
 
+    /* ---------------------------- Python 解释器 ---------------------------- */
+    /* py 插件靠它跑：留空就按 python / python3 / py 逐个探测，
+     * 填了路径就只认它（找不到会明确报错，不会偷偷换一个版本）。 */
+    const pyPath = input('text', settings.pythonPath || '', {
+      placeholder: '留空自动探测；例如 K:\\Python314\\python.exe',
+      spellcheck: 'false',
+    });
+    pyPath.style.flex = '1';
+    const pyHelp = h('div', { class: 'help', text: '正在检查当前解释器…' });
+    const pyProbeBtn = h('button', { class: 'btn sm', type: 'button', text: '检测' });
+    const pyAutoBtn = h('button', { class: 'btn sm', type: 'button', text: '自动探测' });
+    const pyRow = h('div', { style: { display: 'flex', gap: '8px' } }, [pyPath, pyProbeBtn, pyAutoBtn]);
+
+    const paintPython = (r) => {
+      if (r && r.ok) {
+        pyHelp.textContent = `可用 · ${r.path}${r.version ? '（Python ' + r.version + '）' : ''}`;
+        pyHelp.style.color = '';
+      } else {
+        pyHelp.textContent = `不可用 · ${(r && r.error) || '未知原因'}`;
+        pyHelp.style.color = 'var(--danger, #d9534f)';
+      }
+    };
+    const probePythonAt = async (bin, save) => {
+      pyHelp.textContent = '检测中…';
+      pyHelp.style.color = '';
+      try {
+        const res = await fetch('/api/python/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: bin || '' }),
+        });
+        const r = await res.json();
+        if (save) saveSettings({ pythonPath: bin || '' });
+        paintPython(r);
+        if (save) toast(r.ok ? '已保存 Python 解释器路径' : '已保存（该路径当前不可用）');
+      } catch (e) {
+        pyHelp.textContent = '检测失败：' + e.message;
+        pyHelp.style.color = 'var(--danger, #d9534f)';
+      }
+    };
+    pyPath.addEventListener('change', () => probePythonAt(pyPath.value.trim(), true));
+    pyProbeBtn.addEventListener('click', () => probePythonAt(pyPath.value.trim(), true));
+    pyAutoBtn.addEventListener('click', async () => {
+      await probePythonAt('', false);
+      pyPath.value = '';
+      saveSettings({ pythonPath: '' });
+      probePythonAt('', false);
+    });
+    // 打开设置就顺手探一次，避免「看着是空的以为没配」
+    probePythonAt(settings.pythonPath || '', false);
+
     return [
       section('接口与密钥', [
         field(t('apiKey'), keyWrap, '保存在服务端 <code>data/settings.json</code>（明文，仅本机可读）；浏览器不再保存，也不会随请求发送。'),
@@ -287,6 +338,10 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
         h('div', { class: 'field' }, [h('label', { text: t('theme') }), themeSeg]),
         h('div', { class: 'field' }, [h('label', { text: t('language') }), langSeg]),
         field(t('ttsVoice'), voiceSel),
+      ]),
+      section('Python 与插件脚本', [
+        field('Python 解释器', pyRow, '用于运行 <code>scripts/*.py</code> 插件。留空按 <code>python</code> / <code>python3</code> / <code>py</code> 自动探测；<b>填了路径就只认它</b>。改完在插件页点「重新加载」即生效，不必重启服务。'),
+        h('div', { class: 'field' }, [pyHelp]),
       ]),
       section('其它', [
         switchRow(t('mock'), t('mockHelp'), settings.mock, (v) => {

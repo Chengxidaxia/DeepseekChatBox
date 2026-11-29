@@ -38,6 +38,8 @@ const DEFAULT_SETTINGS = {
   localTools: true,
   // 危险：直接在本机 cmd.exe 执行命令，默认关闭，需在设置里显式打开
   cmdEnabled: false,
+  // Python 解释器：空 = 自动探测（python / python3 / py）；填了路径就只认它
+  pythonPath: '',
   // 工具按需加载：每轮最多检索下发几个本地工具（省 token），默认 8
   toolTopK: 8,
   // local = 本机 web_search / fetch_url（可与其他本地工具共存）；official = DeepSeek 官方服务端工具

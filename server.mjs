@@ -14,6 +14,7 @@ const { createStore } = require('./server/store-core.cjs');
 const { createTools } = require('./server/tools-core.cjs');
 const { createLan } = require('./server/lan-core.cjs');
 const { createCpl } = require('./server/cpl/cpl.cjs');
+const { probePython } = require('./server/cpl/pyruntime.cjs');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -125,6 +126,8 @@ const cpl = createCpl({
   uniqueVersion: APP_UNIQUE_VERSION,   // 由 scripts/gen-unique-version.mjs 随发版生成；为空时 cpl 自己按 version 派生
   mode: 'local',
   log,
+  // 设置里改了 Python 路径不需要重启服务：每次探测都会对比当前配置
+  getPythonPath: () => store.rawSettings().pythonPath || '',
   host: {
     getConversations: () => store.listConversations(),
     getCurrentConv: () => {
@@ -591,6 +594,16 @@ const requestHandler = async (req, res) => {
     }
     if (p === '/api/settings' && (method === 'PUT' || method === 'PATCH')) {
       return sendJson(res, 200, store.patchSettings(await readJson(req)));
+    }
+    /* Python 解释器：探测（可带临时路径，不写盘）与当前生效状态 */
+    if (p === '/api/python/probe' && method === 'POST') {
+      const body = await readJson(req);
+      const bin = String((body && body.path) || '').trim();
+      const r = probePython(bin);
+      return sendJson(res, 200, { ...r, configured: String(store.rawSettings().pythonPath || '') });
+    }
+    if (p === '/api/python/status' && method === 'GET') {
+      return sendJson(res, 200, cpl.pythonStatus());
     }
     if (p === '/api/ui' && (method === 'PUT' || method === 'PATCH')) {
       return sendJson(res, 200, store.setUi(await readJson(req)));
