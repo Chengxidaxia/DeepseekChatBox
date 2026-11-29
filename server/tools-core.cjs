@@ -3641,7 +3641,7 @@ function createTools({ store, upstream = 'https://api.deepseek.com', log = conso
       cpl.registerBuiltinSync({
         ns: 'cdcp',
         name: 'ChatBox 自身',
-        uniqueVersion: 1,
+        uniqueVersion: cpl.uniqueVersion || 1,
         version: appVersion(),
         description: 'ChatBox 主体运行时（命名空间 cdcp）：会话、消息、模型与上下文都在这里；内置工具由 cdcptools 提供。',
         permissions: [],            // 宿主本身不调用 CPL 接口，工具能力都在 cdcptools
@@ -3653,7 +3653,7 @@ function createTools({ store, upstream = 'https://api.deepseek.com', log = conso
       cpl.registerBuiltinSync({
         ns: 'cdcptools',
         name: '内置工具集',
-        uniqueVersion: 1,
+        uniqueVersion: cpl.uniqueVersion || 1,
         version: appVersion(),
         description: 'ChatBox 内置工具（' + definitions.length + ' 个）：联网检索、网页抓取、编解码、哈希、二维码、统计、命令执行等本地能力。',
         permissions: ['tools', 'log'],   // 只用到 tools.register 和 log
