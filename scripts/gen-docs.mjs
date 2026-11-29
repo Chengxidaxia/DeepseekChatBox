@@ -373,6 +373,7 @@ if (wi > 0) {
   const NAV = [
     '> [[Home]] · [[CPL 接口文档]] · [[CPL Hook 目录]] · [[CPL 插件开发]] · [[内置工具]]',
     '',
+    '',
   ].join('\n');
   const wikiPages = {
     'Home.md': [
