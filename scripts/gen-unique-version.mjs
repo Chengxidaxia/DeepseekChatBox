@@ -65,7 +65,7 @@ function main() {
   }
 
   console.log(`v${pkg.version} → uniqueVersion ${uv}${prev ? `（原 ${prev}）` : '（首次生成）'}`);
-  console.log(`依赖写法示例：cdcp@>=${uv}:current_time、cpl@[${uv},):foo`);
+  console.log(`依赖写法示例：cdcptools@>=${uv}:current_time、cpl@[${uv},):foo`);
 
   if (args.has('--dry') || prev === uv) return;
 

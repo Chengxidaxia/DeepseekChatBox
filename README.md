@@ -273,7 +273,7 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 
 ```
 myplugin.zip
-├─ data.json        清单：id / uniqueVersion / name / description / author / permissions / requires …
+├─ data.json        清单：id / version / uniqueVersion（可选）/ name / description / author / permissions / requires …
 ├─ contents/*.json  方法定义（非复杂逻辑用这个就够了）
 ├─ scripts/*.js|py  代码（复杂逻辑；可只放其中一个）
 ├─ assets/          素材
@@ -294,16 +294,16 @@ myplugin.zip
 | `myplug:onSend` | 插件 `myplug` 的方法，不限版本 |
 | `myplug@13520:onSend` | 同上，且唯一版本号必须等于 13520 |
 | `myplug@>=13520:onSend` | 大于等于；另支持 `>` `=` `<` `<=` |
-| `myplug@>=1.16.3:onSend` | 3 段式写法，等价于 `>=101603`（1.16.3 的 uniqueVersion） |
-| `myplug@[13520,14520]:onSend` | 闭区间；也支持 `(a,b)` `[a,b)` `(a,b]`，端点可写 3 段式 |
-| `@>=13520:onSend` | 省略命名空间 + 带版本：插件内指向自己，其余指向 `cdcp` |
+| `myplug@>=1.16.3:onSend` | 段式写法：按插件语义版本 `version` 逐段比较（≥ 1.16.3） |
+| `myplug@[13520,14520]:onSend` | 闭区间；也支持 `(a,b)` `[a,b)` `(a,b]`，端点可写段式 |
+| `@>=13520:onSend` | 省略命名空间 + 带版本：插件内指向自己，其余指向宿主 `cdcp`（内置工具实际在 `cdcptools`） |
 
 - `@` 与版本条件必须**同时出现或同时省略**
-- 版本号是 **unsigned long long**（与语义版本无关，用 BigInt 比较）；`@` 后既可以写纯数字，
-  也可以写 **3 段式 `MAJOR.MINOR.PATCH`**（v1.16.4 起），解析时按 `MAJOR 1 位 + MINOR 3 位 + PATCH 2 位` 折成同一个数
-  （`1.16.3` → `101603`），两种写法完全等价
-- 版本条件在**调用侧真的会校验**：工具 / API / hook 解析时都会比对目标的 `uniqueVersion`，
-  比如 `demo@>999:foo` 当前是 `13520` 就会失败并明确告诉你「版本条件不满足：…（当前 uniqueVersion 13520）」，
+- 纯数字按 **unsigned long long** 比 `uniqueVersion`；段式（`1.16.3` / `1.16`）按插件的
+  `version` **逐段比较**、缺的段补 0，**不做任何折算**
+- 段式条件要求目标标注了 `version`；只有 `uniqueVersion` 的插件用段式条件会报「未标注语义版本号」
+- 版本条件在**调用侧真的会校验**：工具 / API / hook 解析时都会比对目标的版本，
+  比如 `demo@>999:foo` 当前是 `13520` 就会失败并明确告诉你「版本条件不满足：…（当前版本 …）」，
   不会静默命中一个不匹配的版本
 - 版本条件只影响**解析是否命中**，不影响注册：注册表里每个命名空间只保留一个版本（安装时同名插件无法共存）
 - 保留命名空间：`cdcp`（chatbox 自身）、`cdcptools`（内置工具集）、`cpl`（加载器）
@@ -377,15 +377,19 @@ API 覆盖：消息 / 会话 / 工具 / hook / 事件总线 / KV / 配置 / 网�
 ```json
 {
   "id": "myplug",
-  "uniqueVersion": 13520,
+  "version": "1.0.0",
   "name": "示例插件",
-  "requires": ["base@>=1000", "cdcptools"],
+  "requires": ["base@>=1.2.0", "cdcptools"],
   "loadAfter": ["translator"],
   "loadBefore": ["logger"],
   "conflicts": ["oldplug"],
   "permissions": ["tools", "kv"]
 }
 ```
+
+`version` 是**普通语义版本**，写成 `MAJOR.MINOR.PATCH`，插件页与 `requires` 里的段式条件都用它。
+`uniqueVersion`（唯一版本号）**可省略**，不写时由 `version` 自动派生；两者都在时以作者写的 `uniqueVersion` 为准。
+至少要提供一个，否则安装时直接报错。
 
 | 字段 | 类型 | 语义 | 不满足时 |
 |---|---|---|---|
@@ -403,7 +407,8 @@ API 覆盖：消息 / 会话 / 工具 / hook / 事件总线 / KV / 配置 / 网�
 - **启用前先校验**：前置缺失 / 版本不达标 / 被禁用，直接拒绝启用并说明原因，不会往 `_cpl-state.json` 写一个「已启用但永远加载失败」的状态
 - **禁用前置会级联停止**依赖它的插件（标 `error` 写明「前置 X 已被禁用」），但**不改它们的启用状态**——前置恢复后点「全部重载」会自动回来
 - **禁用在重启后依然有效**：加载范围是全部已装插件，是否加载只看启用状态（旧版这里判断写错，`enabledByDefault: true` 的插件被禁用后重启又会活过来）
-- `uniqueVersion` 是 unsigned long long，排序与版本条件都用 BigInt 比较，不会因为超过 2^53 掉精度
+- `uniqueVersion` 是 unsigned long long，纯数字条件与排序都用 BigInt 比较，不会因为超过 2^53 掉精度
+- 段式条件（`base@>=1.2.0`）比的是对方 `data.json` 里的 `version`，逐段比较，缺段按 0 补
 
 #### 安全边界（不夸大）
 
@@ -525,7 +530,7 @@ Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续�
 deepseek-chatbox/
 ├─ server.mjs              静态服务 + 服务端存储 API + /api/ds/* 代理 + /api/mock/* 演示
 ├─ server/store-core.cjs   存储核心（原子写、备份、附件、Key 掩码），源码版与便携版共用
-├─ server/tools-core.cjs   内置工具实现（余额/模型/时间/历史/用量 + 联网搜索/网页抓取）
+├─ server/tools-core.cjs   内置工具兼容入口：把内置插件交给 CPL、返回注册表视图（实现不在这里）
 ├─ server/lan-core.cjs     局域网口令（Cookie 会话、登录页、未授权拦截）
 ├─ server/cpl/             CPL 扩展加载器
 │  ├─ cpl.cjs              引擎：装载/生命周期/hook 分发/沙箱/用户隔离
@@ -535,7 +540,9 @@ deepseek-chatbox/
 │  ├─ package.cjs          插件包校验（data.json、方法定义、路径安全）
 │  ├─ zip.cjs              零依赖 zip 读取
 │  ├─ api.cjs              能力桥（117 个 API 的实现）
-│  └─ builtin/tools.plugin.cjs  内置工具插件（44 个工具都经它注册）
+│  └─ builtin/             内置插件（自包含，和第三方插件同一条注册路径）
+│     ├─ tools.plugin.cjs  内置工具插件 cdcptools：把实现逐项注册进注册表
+│     └─ tools/index.cjs   内置工具完整实现（44 个工具的 definitions + impl）
 ├─ data/                   运行时生成：设置 / 对话 / 附件 / 备份
 ├─ package.json
 ├─ scripts/check.mjs       一键自检（语法 / 元数据 / 起服务实测 / 仓库状态），见 §3.1
@@ -737,5 +744,11 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 落在 `package.json` 的 `uniqueVersion` 字段。发版时 `release.py` 会调用 `scripts/gen-unique-version.mjs`
 重算并写回，`npm run check` 同时校验有没有漏改；内置插件 `cdcp` / `cdcptools` / `cpl` 直接取这个值。
 
-依赖条件里的 `@` 后**同时接受 3 段式与纯数字**，两者等价（`cdcp@>=1.16.3:foo` ≡ `cdcp@>=101603:foo`），
-区间端点也一样：`demo@[1.16.0,1.17.0]:bar`、`demo@(1.16.3,):bar`；比较统一走 BigInt。
+依赖条件里的 `@` 后**同时接受 3 段式与纯数字**，但**两者不等价、各比各的**：
+
+- 纯数字 → 比 `uniqueVersion`：`cdcptools@>=101603:foo`
+- 段式 → 比插件自己的语义版本 `version`，逐段比较、缺的段按 0 补：`cdcptools@>=1.16.3:foo`、`@>=1.16:foo`
+- 区间端点同样支持段式：`demo@[1.16.0,1.17.0]:bar`、`demo@(1.16.3,):bar`
+
+插件**至少要有 `version`**（`MAJOR.MINOR.PATCH`）；`uniqueVersion` 可以省略，缺省时由 `version` 自动派生。
+只写了 `uniqueVersion` 的老插件仍可安装，但这种插件只能用纯数字条件，段式条件会明确报「未标注语义版本号」。
