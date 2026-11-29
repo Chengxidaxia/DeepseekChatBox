@@ -103,11 +103,14 @@ const CPL_MODS = {
   /* tools/index.cjs 里延迟 require('../../../tokenizer-core.cjs')，同样按 basename 命中 */
   'tokenizer-core': 'server/tokenizer-core.cjs',
 };
-/* 这些文件里 `import …` 只是字符串内容（内嵌的 Python 代码），不是 ESM 语句，内联时豁免检查 */
+/* 这些文件里有的内容本身就是别的语言源码（内嵌的 Python 代码），豁免检查 */
 const CPL_ESM_EXEMPT = new Set(['server/cpl/pyruntime.cjs']);
+/* 只认行首真正的 ESM 语句：注释里的 `import`、字符串里的字样都不算。
+ * 之前用 includes('import ') 判断，注释写一句 `import x from 'm'` 就会误报。 */
+const ESM_STMT_RE = /^[ \t]*(?:import(?:[ \t]*(?:[{*'"]|type[ \t])|[ \t]+[\w$])|export[ \t]+(?:default|const|let|var|function|class|async|\{|\*))/m;
 const cplDefs = Object.entries(CPL_MODS).map(([id, rel]) => {
   const code = fs.readFileSync(path.join(root, rel), 'utf8');
-  if (!CPL_ESM_EXEMPT.has(rel) && code.includes('import ')) {
+  if (!CPL_ESM_EXEMPT.has(rel) && ESM_STMT_RE.test(code)) {
     throw new Error(`CPL 模块 ${rel} 含 ESM 语句，无法内联`);
   }
   return `  __d[${JSON.stringify(id)}] = function (module, exports, require) {\n${code}\n  };`;

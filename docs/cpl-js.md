@@ -2,6 +2,34 @@
 
 > `scripts/*.js` 在沙箱（`vm`）里执行，拥有全部 147 个接口。安全边界是「防手滑」，不是「防恶意」——插件属于本地可信代码，请自行审查来源。
 
+## 两种写法
+
+**推荐 `cdcp` 库写法**（与 ts / py / lua / ruby 一致，好迁移）：
+
+```js
+const cdcp = require('cdcp');
+
+cdcp.hook('message.before_send', (ctx) => ({ content: String(ctx.content || '').trim() }));
+
+cdcp.tool('word_count', { description: '统计词数' }, (args) => ({
+  ok: true,
+  text: String(args.text || '').split(/\s+/).filter(Boolean).length + ' 词',
+}));
+
+cdcp.api_route('ping', () => 'pong', '自检');
+cdcp.run();          // 必须调用，宿主靠它收注册项
+```
+
+**老的 `api` 写法继续可用**，下面的 `api.tools.register` 等示例都是这套：
+
+```js
+module.exports = function (api) {
+  api.tools.register({ /* ... */ });
+};
+```
+
+两种写法可以在同一个插件里混用（都能注册到同一份注册表）。想写 TypeScript 见 [[TypeScript 插件]]。
+
 ## 入口
 
 ```js
