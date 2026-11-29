@@ -370,7 +370,7 @@ function createCpl(opts = {}) {
       require: (mod) => {
         const allowed = ['crypto', 'path', 'url', 'querystring', 'buffer', 'util', 'zlib'];
         if (allowed.includes(mod)) return require(mod);
-        throw new Error(`插件沙箱不提供 require('${mod}')，请用 cdcp 能力`);
+        throw new Error(`插件沙箱不提供 require('${mod}')，请用插件 API（api.*）能力`);
       },
       setTimeout, clearTimeout, setInterval, clearInterval,
       Buffer, URL, URLSearchParams, TextEncoder, TextDecoder,
@@ -398,7 +398,7 @@ function createCpl(opts = {}) {
       } catch (e) {
         throw new Error(`${s.path} 执行失败：${e.message}`);
       }
-      // module.exports = function(cdcp) 形式：立即调用
+      // module.exports = function(api) 形式：立即调用
       const exp = ctx.module.exports;
       if (typeof exp === 'function') {
         try { await withTimeout(exp(rt.api, rt.hostFacade), DEFAULT_SCRIPT_TIMEOUT, `${s.path} 初始化`); }
@@ -535,8 +535,15 @@ function createCpl(opts = {}) {
    * @returns {{order:Array, blocked:Map<string,string>, problems:string[]}}
    *   blocked: ns → 不该加载的原因；会沿 requires 传递（前置不可用，依赖它的也不可用）。
    */
-  function resolveOrder(list) {
-    const byNs = new Map(list.map((p) => [p.meta.ns, p]));
+  /** 版本描述：日志/错误提示里同时给出语义版本与唯一版本号 */
+  function verText(meta) {
+    const parts = [];
+    if (meta && meta.version) parts.push(`v${meta.version}`);
+    if (meta && meta.uniqueVersion) parts.push(`#${meta.uniqueVersion}`);
+    return parts.join(' ') || '未标注版本';
+  }
+
+  function resolveOrder(list) {    const byNs = new Map(list.map((p) => [p.meta.ns, p]));
     const edges = new Map(list.map((p) => [p.meta.ns, new Set()]));
     const indeg = new Map(list.map((p) => [p.meta.ns, 0]));
     const problems = [];
@@ -564,9 +571,9 @@ function createCpl(opts = {}) {
           blocked.set(me, `缺少前置插件 ${r.ns}`);
           continue;
         }
-        if (!matchVersion(r, dep.meta.uniqueVersion)) {
-          problems.push(`${me}: 前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${dep.meta.uniqueVersion}）`);
-          blocked.set(me, `前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${dep.meta.uniqueVersion}）`);
+        if (!matchVersion(r, dep.meta)) {
+          problems.push(`${me}: 前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${verText(dep.meta)}）`);
+          blocked.set(me, `前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${verText(dep.meta)}）`);
           continue;
         }
         if (!dep.enabled) {
@@ -845,7 +852,7 @@ function createCpl(opts = {}) {
       if (!r) return `前置声明无法解析：${ref}`;
       const dep = plugins.get(r.ns);
       if (!dep) return `缺少前置插件 ${r.ns}`;
-      if (!matchVersion(r, dep.meta.uniqueVersion)) return `前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${dep.meta.uniqueVersion}）`;
+      if (!matchVersion(r, dep.meta)) return `前置 ${r.ns} 版本不满足 ${r.range?.text}（当前 ${verText(dep.meta)}）`;
       if (!dep.enabled) return `前置 ${r.ns} 已被禁用，请先启用它`;
     }
     return null;
@@ -1051,6 +1058,7 @@ function createCpl(opts = {}) {
       name: rt.meta.name,
       version: rt.meta.version,
       uniqueVersion: rt.meta.uniqueVersion,
+      uniqueVersionDerived: Boolean(rt.meta.uniqueVersionDerived),
       description: rt.meta.description,
       author: rt.meta.author,
       homepage: rt.meta.homepage,

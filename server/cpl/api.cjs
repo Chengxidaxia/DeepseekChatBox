@@ -70,9 +70,6 @@ function createApiBridge({ cpl, plugin }) {
 
   const findConv = (id) => (id ? hostConvs().find((c) => c.id === id) : hostConv());
 
-  /* 插件里引用工具名时可以省掉自己的命名空间：
-   *   'foo'        → 先找自己插件注册的 foo，没有则当内置裸名（cdcp）
-   *   'ns__foo' / 'ns:foo' / 'ns@1:foo' → 原样交给 registry 解析 */
   /* 插件内调工具的写法解析（口径：一律冒号）：
    *   foo              → 先找自己 demo:foo，再找内置裸名 foo，都不找别的插件
    *   demo:foo / demo@>=1:foo → 完整 ID，原样交出去
@@ -196,6 +193,7 @@ function createApiBridge({ cpl, plugin }) {
           plugin: ns,
           order: tool.order,
           builtin: Boolean(plugin.meta.builtin),
+          version: plugin.meta.version,
           uniqueVersion: plugin.meta.uniqueVersion,
         });
         if (!r.ok) throw new Error(r.reason);

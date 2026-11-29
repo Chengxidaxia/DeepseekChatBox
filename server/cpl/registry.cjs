@@ -73,6 +73,8 @@ class Registry {
       fullId, display, ns: e.ns, id: e.id,
       def, handler: e.handler,
       plugin: e.plugin, builtin: Boolean(e.builtin),
+      // 版本：语义版本用于 `ns@>=1.16.3` 这类条件，uniqueVersion 用于 `ns@>=101603`
+      version: e.version === undefined || e.version === null ? '' : String(e.version),
       // 插件唯一版本号：`ns@>=13520:foo` 这类引用要靠它判条件
       uniqueVersion: e.uniqueVersion === undefined || e.uniqueVersion === null ? null : String(e.uniqueVersion),
       order: Number(e.order) || 0, seq: this.nextSeq(),
@@ -159,10 +161,14 @@ class Registry {
     const cands = [...this.tools.values()].filter((t) => t.ns === p.ns && t.id === p.id);
     if (!cands.length) return { tool: null, reason: `未知工具：${k}` };
     if (!p.range) return { tool: cands[0] };
-    const hit = cands.find((t) => matchVersion(p, t.uniqueVersion));
+    const hit = cands.find((t) => matchVersion(p, t));
     if (hit) return { tool: hit };
-    const have = [...new Set(cands.map((t) => t.uniqueVersion ?? '未标注'))].join(' / ');
-    return { tool: null, reason: `版本条件不满足：${k}（当前 uniqueVersion ${have}）` };
+    // 段式条件需要有语义版本号；只给了 uniqueVersion 的实体比不了，单独提示
+    if (p.range.width > 1 && cands.every((t) => !t.version)) {
+      return { tool: null, reason: `版本条件 ${p.range.text} 需要语义版本号，但 ${p.ns} 只标注了 uniqueVersion` };
+    }
+    const have = [...new Set(cands.map((t) => t.version || t.uniqueVersion || '未标注'))].join(' / ');
+    return { tool: null, reason: `版本条件不满足：${k}（当前版本 ${have}）` };
   }
 
   getTool(ref, opt) {
@@ -259,6 +265,7 @@ class Registry {
     this.apis.set(fullId, {
       fullId, ns: e.ns, id: e.id, fn: e.fn,
       plugin: e.plugin, builtin: Boolean(e.builtin),
+      version: e.version === undefined || e.version === null ? '' : String(e.version),
       uniqueVersion: e.uniqueVersion === undefined || e.uniqueVersion === null ? null : String(e.uniqueVersion),
       description: e.description || '', seq: this.nextSeq(),
     });
@@ -274,7 +281,7 @@ class Registry {
     const cands = [...this.apis.values()].filter((a) => a.ns === p.ns && a.id === p.id);
     if (!cands.length) return null;
     if (!p.range) return cands[0];
-    return cands.find((a) => matchVersion(p, a.uniqueVersion)) || null;
+    return cands.find((a) => matchVersion(p, a)) || null;
   }
 
   /* --------------------------------- UI --------------------------------- */

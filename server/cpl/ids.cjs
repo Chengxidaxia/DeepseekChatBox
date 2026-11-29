@@ -4,20 +4,23 @@
  *
  * 语法：  [namespace@][版本条件]:id
  *   - id            必填，最右一个 ':' 之后的部分
- *   - namespace     可省；省略时指向 chatbox（cdcp）或插件自身
+ *   - namespace     可省；省略时指向插件自身，外部引用落到宿主命名空间（cdcp，历史口径）
+ *                   注意内置工具的命名空间是 cdcptools，cdcp 只是宿主条目、本身不注册工具
  *   - 版本条件      与 '@' 成对出现，或两者同时省略
  *                   可用： >=  >  =  <  <=   无符号等价 '='
  *                   也可用区间： [1320,1428] (1320,1428) [1320,1428) (1320,1428]
- *   - 唯一版本号    无符号 long long（用 BigInt 比较，不受 2^53 限制）
- *                   也接受 3 段式 `1.16.3` 写法，按 uniqueVersionOf 折成 101603 再比较
+ *   - 版本值        两种写法，各自原生比较，**互不折算**：
+ *                     纯数字   101603        无符号 long long，BigInt 比较
+ *                     段式     1.16.3 / 1.16  逐段 BigInt 比较，缺的段按 0 补
+ *                   段式写法按段数决定跟哪个字段比：1 段比 uniqueVersion，多段比 version（语义版本）
  *
  * 例：
- *   function                  → cdcp, 任意版本, function
+ *   function                  → 内置（cdcptools 的裸名）, 任意版本, function
  *   pluginns:func             → pluginns, 任意版本, func
  *   pluns@13520:func          → pluns, =13520, func
  *   pluns@[13520,14520]:func  → pluns, 区间, func
  *   pluns@>=1320:func         → pluns, >=1320, func
- *   pluns@>=1.16.3:func       → pluns, >=101603, func
+ *   pluns@>=1.16.3:func       → pluns, 语义版本 >=1.16.3, func
  */
 
 const RESERVED_NS = new Set(['cdcp', 'cdcptools', 'cpl']);
@@ -59,42 +62,90 @@ class IdError extends Error {
   }
 }
 
-function toUll(v, raw) {
+/**
+ * 解析一个版本值，返回 { parts: BigInt[], text }。
+ *   `101603`   → parts=[101603n]（单段 = uniqueVersion）
+ *   `1.16.3`   → parts=[1n,16n,3n]
+ *   `1.16`     → parts=[1n,16n]（等价 1.16.0，比较时补 0）
+ * **不做任何折算**，写几段就比几段；单段与多段是两套互不相通的比较空间。
+ */
+function parseVer(v, raw) {
   const s = String(v).trim();
-  // 3 段式（1.16.3）先折成 uniqueVersion 再比较，纯数字写法继续按原样用
-  if (SEMVER_RE.test(s)) {
-    const n = BigInt(uniqueVersionOf(s));
-    if (n > ULL_MAX) throw new IdError(`版本号超出 unsigned long long 范围：${s}`, raw);
-    return n;
+  if (!/^\d+(\.\d+){0,2}$/.test(s)) {
+    throw new IdError(`版本号写法应为纯数字（101603）或 1~3 段式（1.16.3）：${s}`, raw);
   }
-  if (!/^\d+$/.test(s)) throw new IdError(`版本号必须是无符号整数或 MAJOR.MINOR.PATCH：${s}`, raw);
-  const n = BigInt(s);
-  if (n > ULL_MAX) throw new IdError(`版本号超出 unsigned long long 范围：${s}`, raw);
-  return n;
+  const parts = s.split('.').map((x) => BigInt(x));
+  if (parts.length === 1 && parts[0] > ULL_MAX) {
+    throw new IdError(`版本号超出 unsigned long long 范围：${s}`, raw);
+  }
+  return { parts, text: s };
 }
 
-/** 解析版本条件段，返回 { test(v)->bool, text } */
+/** 逐段比较（短的补 0）：a<b 返回 -1，相等 0，a>b 返回 1 */
+function cmpParts(a, b) {
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const x = a[i] === undefined ? 0n : a[i];
+    const y = b[i] === undefined ? 0n : b[i];
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * 把「实际版本」按条件要求的段数取出来。
+ * 条件写 1 段 → 比 uniqueVersion；条件写多段 → 比语义版本 version。
+ * @param {string|number|{version?:string,uniqueVersion?:string}} actual
+ * @param {number} width 条件里出现的段数
+ */
+function actualVer(actual, width, raw) {
+  if (actual && typeof actual === 'object') {
+    const pick = width === 1 ? actual.uniqueVersion : actual.version;
+    if (pick === undefined || pick === null || pick === '') {
+      throw new IdError(width === 1
+        ? '实际版本没有 uniqueVersion，无法与纯数字版本条件比较'
+        : `实际版本没有语义版本号（version），无法与 ${width} 段式条件比较`, raw);
+    }
+    return parseVer(pick, raw);
+  }
+  const p = parseVer(actual, raw);
+  if (p.parts.length !== width) {
+    throw new IdError(`版本条件 ${width} 段、实际版本 ${p.parts.length} 段，写法不一致：${p.text}`, raw);
+  }
+  return p;
+}
+
+/** 解析版本条件段，返回 { test(v)->bool, text, width } */
 function parseRange(seg, raw) {
   const s = String(seg).trim();
   if (!s) throw new IdError('版本段为空（@ 与版本条件必须成对出现）', raw);
 
-  // 区间：[a,b] (a,b) [a,b) (a,b]；端点可以是纯数字或 3 段式（1.16.3）
+  // 区间：[a,b] (a,b) [a,b) (a,b]；端点可以是纯数字或段式（1.16.3）
   const m = s.match(/^([[(])\s*([\d.]*)\s*,\s*([\d.]*)\s*([\])])$/);
   if (m) {
     const openMin = m[1] === '(';
     const openMax = m[4] === ')';
-    const min = m[2] === '' ? null : toUll(m[2], raw);
-    const max = m[3] === '' ? null : toUll(m[3], raw);
-    if (min !== null && max !== null && min > max) throw new IdError(`版本区间下限大于上限：${s}`, raw);
+    const min = m[2] === '' ? null : parseVer(m[2], raw);
+    const max = m[3] === '' ? null : parseVer(m[3], raw);
+    if (min && max) {
+      if (min.parts.length !== max.parts.length) {
+        throw new IdError(`版本区间两端写法必须一致（都写纯数字或都写同样段数）：${s}`, raw);
+      }
+      if (cmpParts(min.parts, max.parts) > 0) throw new IdError(`版本区间下限大于上限：${s}`, raw);
+    }
+    const width = (min || max).parts.length;
     return {
       text: s,
+      width,
       test(v) {
-        const n = toUll(v, raw);
-        if (min !== null) {
-          if (openMin ? !(n > min) : !(n >= min)) return false;
+        const x = actualVer(v, width, raw).parts;
+        if (min) {
+          const c = cmpParts(x, min.parts);
+          if (openMin ? !(c > 0) : !(c >= 0)) return false;
         }
-        if (max !== null) {
-          if (openMax ? !(n < max) : !(n <= max)) return false;
+        if (max) {
+          const c = cmpParts(x, max.parts);
+          if (openMax ? !(c < 0) : !(c <= 0)) return false;
         }
         return true;
       },
@@ -105,16 +156,20 @@ function parseRange(seg, raw) {
   const cmp = s.match(/^(>=|<=|>|<|=)?\s*(.*)$/);
   if (!cmp || !cmp[2]) throw new IdError(`无法解析版本条件：${s}`, raw);
   const op = cmp[1] || '=';
-  const val = toUll(cmp[2], raw);
+  const val = parseVer(cmp[2], raw);
   const tests = {
-    '=': (n) => n === val,
-    '>': (n) => n > val,
-    '>=': (n) => n >= val,
-    '<': (n) => n < val,
-    '<=': (n) => n <= val,
+    '=': (c) => c === 0,
+    '>': (c) => c > 0,
+    '>=': (c) => c >= 0,
+    '<': (c) => c < 0,
+    '<=': (c) => c <= 0,
   };
-  // text 保留用户原始写法（`>=1.16.3` 不显示成 `>=101603`），比较用折好的 BigInt
-  return { text: op + cmp[2].trim(), test: (v) => tests[op](toUll(v, raw)) };
+  // text 保留用户原始写法，比较时逐段比，不做任何折算
+  return {
+    text: op + cmp[2].trim(),
+    width: val.parts.length,
+    test: (v) => tests[op](cmpParts(actualVer(v, val.parts.length, raw).parts, val.parts)),
+  };
 }
 
 /**
@@ -195,10 +250,15 @@ function tryParseRef(raw, opt) {
   try { return parseRef(raw, opt); } catch { return null; }
 }
 
-/** 版本是否满足该 ID 的条件（无条件恒真） */
-function matchVersion(parsed, uniqueVersion) {
+/**
+ * 版本是否满足该 ID 的条件（无条件恒真）。
+ * @param {object} parsed parseId/parseRef 的结果
+ * @param {string|number|{version?:string,uniqueVersion?:string}} actual
+ *        传实体（插件 meta、工具注册项）最稳：条件 1 段比 uniqueVersion，多段比 version
+ */
+function matchVersion(parsed, actual) {
   if (!parsed || !parsed.range) return true;
-  try { return parsed.range.test(uniqueVersion); } catch { return false; }
+  try { return parsed.range.test(actual); } catch { return false; }
 }
 
 /** 比较两个 ID 引用是否指向同一实体（忽略版本条件） */
@@ -217,5 +277,5 @@ function formatId(ns, uniqueVersion, id) {
 module.exports = {
   IdError, RESERVED_NS, ULL_MAX, CORE_TOOL_NS, BARE_NS, isBareNs,
   parseId, tryParseId, parseRef, tryParseRef, parseRange, matchVersion, sameTarget, formatId,
-  toUll, uniqueVersionOf,
+  parseVer, cmpParts, actualVer, uniqueVersionOf,
 };
