@@ -332,6 +332,92 @@ cdcp.run()
 - 重载：插件页「重新加载」，不需要重启服务。
 - 日志：详情页右侧「日志」，\`api.log.*\` / \`cdcp.log.*\` 直接写在这里。
 - 自检：\`node scripts/check.mjs\`，会校验接口目录与实现是否一致、内置插件数量等。
+
+## 9. mixin：复用别的插件的声明
+
+\`data.json\` 加一个数组，把别的插件声明的权限 / 依赖 / 默认配置并进来：
+
+\`\`\`json
+{
+  "id": "myplug",
+  "version": "1.0.0",
+  "mixins": ["shared-base", "net-kit@>=1.2.0"]
+}
+\`\`\`
+
+合并规则：
+
+| 字段 | 合并方式 |
+|---|---|
+| \`permissions\` | 并集（本插件自己也声明的会一起保留） |
+| \`requires\` | 并集，自动带上 mixin 本身 |
+| \`loadAfter\` / \`loadBefore\` | 并集，并补上 mixin 的命名空间保证顺序 |
+| \`config\` | 先 mixin、后自身，同名键由自身覆盖 |
+
+约束：
+
+- mixin 必须是**已安装且启用**的插件；缺失会直接拒绝加载并说明是哪个没装。
+- 支持某插件被多级 mixin，沿链递归合并；出现环（A mixin B、B mixin A）会报「循环或重复」。
+- 版本条件写法与 \`requires\` 完全一致（\`@>=1.2.0\` 比 \`version\`，\`@>=101200\` 比 \`uniqueVersion\`）。
+- 合并结果在插件页可见：\`mixins\`（声明）与 \`mixinsApplied\`（实际合并到的插件列表）。
+
+> mixin 合并的是**声明面**。要在运行时复用函数，请把能力注册成插件 API，用 \`cdcp.apis\` 互相调用。
+
+## 10. 往界面里加东西（v1.18.0）
+
+两种做法，都需要 \`ui\` 权限。宿主负责渲染，插件只管声明。
+
+### 10.1 片段：\`ui.addPanel\`
+
+\`\`\`js
+cdcp.ui.addPanel({
+  slot: 'chat.welcome',           // 必须是白名单插槽
+  id: 'hello',
+  html: '<div class="hello">来自插件</div>',
+  css: '.hello{color:#0a0}',
+});
+\`\`\`
+
+可用插槽：
+
+| 插槽 | 位置 |
+|---|---|
+| \`settings.general\` / \`settings.model\` / \`settings.gen\` / \`settings.data\` / \`settings.about\` | 设置页对应分区底部 |
+| \`chat.welcome\` | 欢迎页（无对话时） |
+
+\`html\` 与 \`css\` 各上限 20000 字符；\`css\` 每插件每 id 只注入一次。
+
+### 10.2 控件：\`ui.addSettingItem\`
+
+\`\`\`js
+cdcp.ui.addSettingItem({
+  key: 'greeting', type: 'text', section: 'settings.general',
+  label: '问候语', default: 'hi', hint: '随便写',
+});
+
+cdcp.ui.addSettingItem({
+  key: 'run', type: 'button', section: 'settings.general',
+  label: '点我', action: 'ping',
+});
+
+cdcp.apis.register({ id: 'ping', fn: async () => ({ text: 'pong' }) });
+\`\`\`
+
+| 字段 | 说明 |
+|---|---|
+| \`key\` | 1-64 位字母数字 / \`_ . -\`，同时是配置键 |
+| \`type\` | \`text\` \`textarea\` \`number\` \`switch\` \`select\` \`color\` \`button\` |
+| \`section\` | 与插槽同名的设置分区 |
+| \`label\` / \`hint\` | 显示文案，分别上限 80 / 300 字符 |
+| \`options\` | 仅 \`select\`，最多 30 项（字符串或 \`{value,label}\`） |
+| \`min\` / \`max\` / \`step\` | 仅 \`number\` |
+| \`default\` | 初始值 |
+| \`action\` | 仅 \`button\`，指向**本插件**注册的 API 名 |
+
+- 控件值存在插件自己的 \`_config.json\` 里（宿主写缓存并落盘），用 \`cdcp.config.get(key)\` 读。
+- 点按钮 → 宿主调用 \`<你的命名空间>:<action>\`，返回值不影响界面，抛错会显示在按钮上。
+- \`ui.removeUi(id)\` 移除自己注册的条目；卸载插件时宿主自动清理。
+- 宿主同时提供 \`GET /api/cpl/ui\`、\`POST /api/cpl/ui/value\`、\`POST /api/cpl/ui/action\`，插件不需要自己写前端。
 `;
 }
 
