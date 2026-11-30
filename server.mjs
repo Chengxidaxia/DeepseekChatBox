@@ -28,23 +28,34 @@ const argVal = (name) => {
   const i = process.argv.indexOf(name);
   return i >= 0 ? process.argv[i + 1] : null;
 };
-const PORT = Number(argVal('--port') || process.env.PORT || 17321);
+/* 根目录 config.json（--config 可另指）：命令行 > config.json > 内置默认 */
+const { loadConfig, resolveDir } = require('./server/config-file.cjs');
+const CFG = loadConfig(__dirname, process.argv, (m) => console.log('[config] ' + m));
+if (CFG.errors.length) console.log(`[config] ${CFG.errors.length} 处配置有问题，对应项已忽略`);
+
+const PORT = Number(argVal('--port') || process.env.PORT || CFG.server.port || 17321);
 // 默认监听所有网卡：双击就能用手机打开（口令见启动日志）。
 // 只想本机用就加 --local-only；--lan 仍保留，等同于默认行为。
-const LOCAL_ONLY = process.argv.includes('--local-only') || process.argv.includes('--no-lan');
-const HOST = process.env.HOST || argVal('--host') || (LOCAL_ONLY ? '127.0.0.1' : '0.0.0.0');
+const LOCAL_ONLY = process.argv.includes('--local-only') || process.argv.includes('--no-lan')
+  || (CFG.server.lan === false && !process.argv.includes('--lan'));
+const HOST = process.env.HOST || argVal('--host') || CFG.server.host || (LOCAL_ONLY ? '127.0.0.1' : '0.0.0.0');
 const LAN_OPEN = HOST !== '127.0.0.1' && HOST !== 'localhost';
 const NO_AUTH = process.argv.includes('--no-auth');
 /* HTTPS 开关：--https（或 HTTPS=1）。局域网/RadminLAN 上跑的话强烈建议开，
  * 否则口令和 API Key 都是明文过网线。 */
-const USE_HTTPS = process.argv.includes('--https') || process.env.HTTPS === '1';
+const USE_HTTPS = process.argv.includes('--https') || process.env.HTTPS === '1' || CFG.server.https === true;
 /* 自动打开浏览器：--open 打开，--no-open 关闭（默认关闭，避免开发时每次启动都弹窗）。
  * 关键点：只有 listen 成功（端口真的在应答）之后才会打开，所以不会出现
  * 「网页先打开、服务端还没起来」的空白页/连接被拒。 */
-const OPEN_ON_START = process.argv.includes('--open') && !process.argv.includes('--no-open');
+const OPEN_ON_START = process.argv.includes('--no-open')
+  ? false
+  : (process.argv.includes('--open') || CFG.server.open === true);
 const TLS_CERT = argVal('--cert');
 const TLS_KEY = argVal('--key');
-const DATA_DIR = path.resolve(argVal('--data-dir') || process.env.DATA_DIR || path.join(__dirname, 'data'));
+const DATA_DIR = path.resolve(
+  argVal('--data-dir') || process.env.DATA_DIR
+  || (CFG.server.dataDir ? resolveDir(__dirname, CFG.server.dataDir) : path.join(__dirname, 'data')),
+);
 const UPSTREAM = 'https://api.deepseek.com';
 const ENV_KEY = process.env.DEEPSEEK_API_KEY || '';
 
@@ -61,11 +72,11 @@ function logStamp() {
 
 /* ---------------- 日志：文件记全量，窗口按级别 ---------------- */
 const { createLogger } = require('./server/log.cjs');
-const LOG_LEVEL = String(argVal('--log-level') || process.env.LOG_LEVEL || 'info');
+const LOG_LEVEL = String(argVal('--log-level') || process.env.LOG_LEVEL || CFG.server.logLevel || 'info');
 /* 颜色：--no-color / --color=always|never|auto，默认 auto（TTY 且支持才上色） */
 const COLOR_MODE = process.argv.includes('--no-color')
   ? 'never'
-  : String(argVal('--color') || process.env.COLOR || 'auto');
+  : String(argVal('--color') || process.env.COLOR || CFG.server.color || 'auto');
 const logger = createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL, color: COLOR_MODE });
 function log(...a) { logger.info(...a); }
 function logDebug(...a) { logger.debug(...a); }
@@ -109,7 +120,8 @@ try {
 
 let store;
 try {
-  store = createStore({ dataDir: DATA_DIR, log, debug: logDebug });
+  store = createStore({ dataDir: DATA_DIR, log, debug: logDebug, defaults: CFG.defaults });
+  store.applyLimits(CFG.limits);
 } catch (e) {
   console.error('\n[致命] 无法创建数据目录：' + DATA_DIR);
   console.error('  ' + e.message);
@@ -863,6 +875,39 @@ const requestHandler = async (req, res) => {
     }
 
     /* ------------------------------- CPL ------------------------------- */
+    /* ---------------------- 插件 UI 扩展 ---------------------- */
+    if (p === '/api/cpl/ui' && method === 'GET') {
+      return sendJson(res, 200, { extensions: cpl.uiExtensions() });
+    }
+    if (p === '/api/cpl/ui/value' && method === 'POST') {
+      const body = await readJson(req);
+      const ns = String(body?.plugin || '');
+      const key = String(body?.key || '');
+      const item = cpl.uiExtensions().find((x) => x.kind === 'settingItem' && x.plugin === ns && x.key === key);
+      if (!item) return sendJson(res, 404, { ok: false, error: '没有这个设置项' });
+      const plugin = cpl.getPlugin(ns);
+      if (!plugin) return sendJson(res, 404, { ok: false, error: '插件不存在' });
+      const cur = plugin.config || {};
+      const next = { ...cur, [key]: body?.value };
+      const okSet = await cpl.setPluginConfig(ns, next);
+      return sendJson(res, okSet.ok === false ? 400 : 200, { ok: okSet.ok !== false, error: okSet.error });
+    }
+    if (p === '/api/cpl/ui/action' && method === 'POST') {
+      const body = await readJson(req);
+      const ns = String(body?.plugin || '');
+      const key = String(body?.key || '');
+      const item = cpl.uiExtensions().find((x) => x.kind === 'settingItem' && x.plugin === ns && x.key === key);
+      if (!item || !item.action) return sendJson(res, 404, { ok: false, error: '没有这个按钮动作' });
+      const entry = cpl.registry.apis.get(`${ns}:${item.action}`);
+      if (!entry || typeof entry.fn !== 'function') return sendJson(res, 404, { ok: false, error: `插件没有实现 ${item.action}` });
+      try {
+        const r = await entry.fn(body?.args || {});
+        return sendJson(res, 200, { ok: true, result: r === undefined ? null : r });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message });
+      }
+    }
+
     if (p === '/api/cpl/plugins' && method === 'GET') {
       const cat = cpl.catalog();
       return sendJson(res, 200, {
@@ -1060,6 +1105,10 @@ server.listen(PORT, HOST, () => {
   log(`DeepSeek Chatbox 运行中: ${SCHEME}://127.0.0.1:${PORT}`);
   log(`数据目录: ${store.dir}`);
   log(`日志: ${logger.dir}（全量 trace，永久保留；窗口级别 ${LOG_LEVEL}）`);
+  if (CFG.file) {
+    const lim = Object.entries(CFG.limits).filter(([, v]) => v !== null).map(([k, v]) => `${k}=${v}`);
+    log(`配置: ${CFG.file}${lim.length ? '  限制：' + lim.join(' ') : ''}`);
+  }
   log(`API Key: ${store.getApiKey() ? '已配置（服务端）' : '未配置'}${ENV_KEY ? ' [环境变量]' : ''}`);
   if (tlsOpts) log('传输：HTTPS（自签证书，首次访问浏览器会提示不安全，点「继续」即可）');
   else if (USE_HTTPS) log('传输：HTTP（HTTPS 启动失败，已退回）');

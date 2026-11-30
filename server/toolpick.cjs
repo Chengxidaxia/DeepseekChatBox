@@ -55,7 +55,7 @@ const TOOL_KEYS = {
   text_kit: ['去重', '排序文本', '清洗文本', '清理空行', '去空行', '加前缀', '拆列', '命名风格', '驼峰', 'snake', 'kebab', 'case转换', '整理名单'],
   aes_crypto: ['aes', '加解密', '对称加密', 'encrypt', 'decrypt', 'cbc', 'gcm', '加密参数', '解密密文', 'auth tag'],
   eval: ['浏览器', '执行js', '执行代码', '跑js', 'js脚本', 'console', '网页里执行', 'eval', 'javascript'],
-  cmd_run: ['执行命令', 'cmd', '运行命令', '本机命令', '跑命令', 'powershell', 'shell'],
+  cmd: ['执行命令', 'cmd', '运行命令', '本机命令', '跑命令', 'powershell', 'shell'],
 };
 
 /* meta 缺失时的能力兜底：工具名 → 能力标记。
@@ -65,7 +65,7 @@ const CAPABILITY_BY_NAME = {
   fetch_url: 'web',
   sub_agent: 'subagent',
   eval: 'browser',
-  cmd_run: 'cmd',
+  cmd: 'cmd',
 };
 
 /** 常驻段里「高频只读」工具的固定顺序（见 chat-core.buildPayload） */

@@ -1,0 +1,16 @@
+services:
+  chatbox:
+    build: .
+    image: deepseek-chatbox:local
+    container_name: deepseek-chatbox
+    restart: unless-stopped
+    ports:
+      # 只给本机用时改成 "127.0.0.1:17321:17321"
+      - "17321:17321"
+    volumes:
+      - ./data:/data
+      # 想改端口/日志级别/功能开关，就把下面这行和 config.json 打开
+      - ./config.json:/app/config.json:ro
+    environment:
+      # 也可以进设置页填；这里给的是可选的环境变量
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}

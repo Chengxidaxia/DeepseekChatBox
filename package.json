@@ -1,7 +1,7 @@
 {
   "name": "deepseek-chatbox",
-  "version": "1.17.5",
-  "uniqueVersion": "101705",
+  "version": "1.18.0",
+  "uniqueVersion": "101800",
   "private": true,
   "type": "module",
   "description": "本地全功能 DeepSeek 对话客户端：服务端落盘、流式、思考模式、联网工具、文件解析、语音与 Markdown 渲染",
@@ -16,5 +16,14 @@
   },
   "devDependencies": {
     "postject": "1.0.0-alpha.6"
+  },
+  "license": "AGPL-3.0-or-later",
+  "author": {
+    "name": "Chengxidaxia",
+    "url": "https://github.com/Chengxidaxia"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Chengxidaxia/DeepseekChatBox.git"
   }
 }

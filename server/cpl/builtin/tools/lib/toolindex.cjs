@@ -42,7 +42,7 @@ const FIND_TOOL_KEYS = {
   color_convert: ['颜色转换', '色值', 'hex颜色', 'rgb转', 'hsl', '对比度', '配色', '颜色代码'],
   text_kit: ['去重', '排序', '清洗文本', '清理空行', '加前缀', '拆列', '命名风格', '驼峰', '下划线命名', 'case转换'],
   aes_crypto: ['aes', '加解密', '对称加密', 'encrypt', 'decrypt', 'cbc', 'gcm', '加密参数', '解密密文'],
-  cmd_run: ['执行命令', 'cmd', '运行命令', '本机命令'],
+  cmd: ['执行命令', 'cmd', '运行命令', '本机命令'],
   sub_agent: ['子智能体', '子代理', '子任务', '委派', 'subagent', 'sub_agent', 'ollama', '本地模型', '大模型', '多智能体'],
   eval: ['浏览器执行', '控制台', '执行脚本', 'javascript', 'js脚本', 'eval', '调试'],
 };

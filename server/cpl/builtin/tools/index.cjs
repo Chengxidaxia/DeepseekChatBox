@@ -65,7 +65,11 @@ function createToolset({ store, upstream = 'https://api.deepseek.com', log = con
     systemImpl(ctx),
   );
 
-  async function call(name, args, callCtx = {}) {
+  // 旧名兼容（v1.18.0 起 cmd_run → cmd），直调与注册表两条路径都要认
+  const TOOL_ALIASES = { cmd_run: 'cmd' };
+
+  async function call(rawName, args, callCtx = {}) {
+    const name = TOOL_ALIASES[String(rawName)] || rawName;
     // eval 只在浏览器主线程执行，服务端没有也不应有实现；拦截绕过前端的直接调用
     if (name === 'eval') return { ok: false, text: 'eval 只能在浏览器中执行，不支持服务端调用。' };
     const fn = impl[name];

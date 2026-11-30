@@ -142,7 +142,8 @@ class Registry {
    * @param {{selfNs?:string}} opt selfNs 用于 `foo` 省略命名空间时的「先自己」
    */
   resolveTool(ref, opt = {}) {
-    const k = String(ref || '');
+    // 旧名兼容：v1.18.0 起工具改名为 cmd，历史会话里的 tool_calls 还写着 cmd_run
+    const k = String(ref || '').replace(/^cmd_run$/, 'cmd');
     if (!k) return { tool: null, reason: '工具引用为空' };
     // 插件内裸名：先自己（优先级「自己 > 内置」）。
     // 必须排在最前面 —— 内置工具的 fullId 本身就是裸名，`tools.has(k)` 会先命中内置。

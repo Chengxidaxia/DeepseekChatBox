@@ -17,6 +17,42 @@ const { HOOK_SPECS, API_SPECS } = require('./catalog.cjs');
 const HOOK_INDEX = HOOK_SPECS.map(([id, desc]) => ({ id, desc }));
 const API_INDEX = API_SPECS.map(([id, desc, params]) => ({ id, desc, params }));
 
+/* 插件可用的插槽。加插槽要同步前端渲染点 */
+const UI_SLOTS = [
+  'settings.general', 'settings.model', 'settings.gen', 'settings.data', 'settings.about',
+  'chat.welcome',
+];
+const ITEM_TYPES = ['text', 'textarea', 'number', 'switch', 'select', 'button', 'color'];
+
+function normalizeSettingItem(spec) {
+  const key = String(spec.key || '').trim();
+  if (!key || !/^[a-z0-9_.-]{1,64}$/i.test(key)) throw new Error('key 必须是 1-64 位字母数字/_.-');
+  const type = String(spec.type || 'text');
+  if (!ITEM_TYPES.includes(type)) throw new Error(`未知控件类型：${type}（可用：${ITEM_TYPES.join(', ')}）`);
+  const section = String(spec.section || 'settings.general');
+  if (!UI_SLOTS.includes(section)) throw new Error(`未知设置分区：${section}`);
+  const label = String(spec.label || key).slice(0, 80);
+  const out = { key, type, section, label, hint: String(spec.hint || '').slice(0, 300) };
+  if (type === 'select') {
+    const opts = Array.isArray(spec.options) ? spec.options : [];
+    if (!opts.length) throw new Error('select 需要 options');
+    out.options = opts.slice(0, 30).map((o) => (typeof o === 'string'
+      ? { value: o, label: o }
+      : { value: String(o.value), label: String(o.label ?? o.value) }));
+  }
+  if (type === 'number') {
+    if (spec.min !== undefined) out.min = Number(spec.min);
+    if (spec.max !== undefined) out.max = Number(spec.max);
+    if (spec.step !== undefined) out.step = Number(spec.step);
+  }
+  if (spec.default !== undefined) out.default = spec.default;
+  if (type === 'button') {
+    out.action = String(spec.action || '');
+    if (!out.action) throw new Error('button 需要 action（本插件注册的 API 名）');
+  }
+  return out;
+}
+
 function fmtBytes(n) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   let v = Number(n) || 0;
@@ -551,6 +587,32 @@ function createApiBridge({ cpl, plugin }) {
       confirm(text) { return cpl.pushUi({ kind: 'confirm', plugin: ns, text: String(text) }); },
       addComposerButton(spec) { return cpl.pushUi({ kind: 'composerButton', plugin: ns, ...spec }); },
       addSettingsSection(spec) { return cpl.pushUi({ kind: 'settingsSection', plugin: ns, ...spec }); },
+
+      /* 声明式片段：往固定插槽塞 HTML + 可选 CSS。宿主只负责插进去，交互交给 data-ui 约定 */
+      addPanel(spec = {}) {
+        need('ui');
+        const slot = String(spec.slot || '');
+        if (!UI_SLOTS.includes(slot)) throw new Error(`未知插槽：${slot}（可用：${UI_SLOTS.join(', ')}）`);
+        const html = String(spec.html || '');
+        if (!html.trim()) throw new Error('addPanel 需要 html');
+        if (html.length > 20000) throw new Error('html 超过 20000 字符');
+        return cpl.pushUi({
+          kind: 'panel', plugin: ns, slot,
+          id: String(spec.id || ''), html, css: String(spec.css || '').slice(0, 20000),
+        });
+      },
+
+      /* 设置项控件：值存在插件自己的 config 里，按钮交给插件 API 处理 */
+      addSettingItem(spec = {}) {
+        need('ui');
+        const item = normalizeSettingItem(spec);
+        return cpl.pushUi({ kind: 'settingItem', plugin: ns, ...item });
+      },
+
+      removeUi(id) {
+        need('ui');
+        return { ok: cpl.removeUi(ns, String(id || '')) };
+      },
       addMessageAction(spec) { return cpl.pushUi({ kind: 'messageAction', plugin: ns, ...spec }); },
       addSidebarItem(spec) { return cpl.pushUi({ kind: 'sidebarItem', plugin: ns, ...spec }); },
       addCommand(spec) { return cpl.pushUi({ kind: 'command', plugin: ns, ...spec }); },
@@ -936,7 +998,7 @@ function createApiBridge({ cpl, plugin }) {
         if (spec?.convId) {
           const conv = findConv(spec.convId);
           if (!conv) throw new Error('会话不存在：' + spec.convId);
-          conv.settings = { ...(conv.settings || {}), systemPrompt: text, custom: true };
+          conv.settings = { ...(conv.settings || {}), systemPrompt: text, systemPromptSource: 'conv', custom: true };
           conv.updatedAt = Date.now();
           cpl.host.touchConv?.(conv);
           return { ok: true, text, scope: 'conv' };

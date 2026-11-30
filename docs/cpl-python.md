@@ -1,7 +1,7 @@
 # Python 插件
 
 > `scripts/*.py` 由一个长驻的 Python 子进程执行，通过 JSON Lines 双工协议与宿主通信。
-> 插件脚本里 `import cdcp` 就能拿到**与 js 插件同一套接口**（200 个 API、169 个 hook）。
+> 插件脚本里 `import cdcp` 就能拿到**与 js 插件同一套接口**（203 个 API、169 个 hook）。
 
 ## 1. 指定 Python 解释器
 

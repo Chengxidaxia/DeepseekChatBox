@@ -122,6 +122,8 @@ function parsePackage(fileMap, opt = {}) {
     loadBefore: asArray(raw.loadBefore || raw.load_before).map(String),
     conflicts: asArray(raw.conflicts).map(String),
     permissions: asArray(raw.permissions).map(String),
+    /* mixin：把别的插件声明的权限 / 依赖 / 默认配置并进来（v1.18.0） */
+    mixins: asArray(raw.mixins).map(String),
     minCplVersion: String(raw.minCplVersion || raw.min_cpl_version || '').trim(),
     enabledByDefault: raw.enabledByDefault !== false,
     config: raw.config && typeof raw.config === 'object' ? raw.config : null,
@@ -129,7 +131,7 @@ function parsePackage(fileMap, opt = {}) {
   };
 
   for (const p of meta.permissions) if (!PERMISSIONS.has(p)) fail(`未知权限：${p}（可用：${[...PERMISSIONS].join(', ')}）`);
-  for (const ref of [...meta.requires, ...meta.loadAfter, ...meta.loadBefore, ...meta.conflicts]) {
+  for (const ref of [...meta.requires, ...meta.loadAfter, ...meta.loadBefore, ...meta.conflicts, ...meta.mixins]) {
     if (!tryParseRef(ref, { selfNs: ns })) fail(`依赖/顺序字段里的 ID 无法解析：${ref}`);
   }
 

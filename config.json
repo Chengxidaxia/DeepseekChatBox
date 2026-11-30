@@ -1,0 +1,27 @@
+{
+  "_readme": "服务端配置。优先级：命令行参数 > 本文件 > 内置默认；改完重启生效。界面里的日常设置仍在 data/settings.json，本文件只放部署相关的启动项、默认值与限制。",
+  "_limits_note": "limits 只能收紧不能放宽：allow* 设为 false 就永远是关的；数字是上限，取它与界面值里更小的一个；null = 不限。",
+  "server": {
+    "port": 17321,
+    "host": "",
+    "dataDir": "./data",
+    "logLevel": "info",
+    "color": "auto",
+    "https": false,
+    "lan": true,
+    "open": false
+  },
+  "defaults": {
+    "model": "deepseek-flash",
+    "thinking": true
+  },
+  "limits": {
+    "allowCmd": null,
+    "allowEval": null,
+    "allowSubAgent": null,
+    "maxToolRounds": null,
+    "toolTopK": null,
+    "contextLimit": null,
+    "maxInputTokens": null
+  }
+}

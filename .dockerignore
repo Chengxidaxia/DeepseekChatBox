@@ -1,0 +1,9 @@
+data
+.build
+node_modules
+portable/dist
+portable/build
+.git
+.github
+*.zip
+DeepSeekChatBox.exe

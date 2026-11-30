@@ -1,4 +1,4 @@
-/* 内置工具库：命令执行（cmd_run 用，受设置开关与超时约束） */
+/* 内置工具库：命令执行（cmd 用，受设置开关与超时约束） */
 'use strict';
 
 const { spawn } = require('node:child_process');
@@ -12,18 +12,23 @@ function decodeCmdOutput(buf) {
   return bad(utf8) > bad(gbk) ? gbk : utf8;
 }
 
-/** 本机命令执行：直接 spawn cmd.exe，不走沙箱；有超时与输出上限，防止卡死/撑爆。 */
+/* Windows 走 cmd.exe；其它平台固定 sh -c（Docker 镜像里同样只有 sh） */
+const IS_WIN = process.platform === 'win32';
+
+/** 本机命令执行：直接 spawn shell，不走沙箱；有超时与输出上限，防止卡死/撑爆。 */
 function runCommand({ command, cwd, timeoutMs }) {
   return new Promise((resolve) => {
+    const shellExe = IS_WIN ? 'cmd.exe' : 'sh';
+    const shellArgs = IS_WIN ? ['/d', '/s', '/c', command] : ['-c', command];
     let child;
     try {
-      child = spawn('cmd.exe', ['/d', '/s', '/c', command], {
+      child = spawn(shellExe, shellArgs, {
         cwd: cwd || process.cwd(),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (e) {
-      resolve({ ok: false, text: '启动 cmd.exe 失败：' + e.message });
+      resolve({ ok: false, text: `启动 ${shellExe} 失败：` + e.message });
       return;
     }
     const MAX = 60000; // 字节上限，解码后约 2 万字符

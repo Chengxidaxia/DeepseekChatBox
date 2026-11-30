@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.17.5**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.18.0**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -233,7 +233,7 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 | `sub_agent` | 子智能体（cloud / local） | local 可接 Ollama 原生接口或任意 OpenAI 兼容 `/chat/completions`；支持工具调用、图片输入与思考强度 |
 | `peak_status` | 当前 DeepSeek 峰谷时段 | 北京时间、当前峰/谷、计价规则、下次切换时间（不含法定节假日/调休） |
 | `compress_history` | 压缩对话上下文 | 把较早消息交给子模型摘要，保留最近 N 条原文，返回新序列与节省的 token；不自动改写历史 |
-| `cmd_run` | **【危险】本机 cmd 执行命令** | 退出码 + stdout/stderr；默认关闭，见下 |
+| `cmd` | **【危险】本机 cmd 执行命令** | 退出码 + stdout/stderr；默认关闭，见下 |
 
 - **对话端口**（v1.17.2）：`POST /api/chat/stream`（SSE 事件流）、`POST /api/chat/abort`、
   `POST /api/chat/tool-result`（浏览器 eval 委托回传）、`GET /api/chat/status`、
@@ -256,13 +256,13 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
   实测「算一下折扣」→ calculator + percentage，「检查端口」→ port_check。
   - **`list` 子指令（本次新增）**：`find_tool({action:"list"})`（或 `query:"list"/"全部"`）直接返回全部
     工具目录（名字 + 一句话说明，按 60 字截断），并把它们一并加入下一轮可用；
-    `cmd_run` 未开启时不会出现在目录里。空参数调用会提示「想列出全部工具请传 action="list"」。
+    `cmd` 未开启时不会出现在目录里。空参数调用会提示「想列出全部工具请传 action="list"」。
 - `token_count` 用官方 `DeepSeek-V4.1-Flash` 的 `tokenizer.json`（6.4 MB，存 `public/vendor/tokenizer/`），
   自研 Node BPE 实现（`server/tokenizer-core.cjs`，零依赖）：预分词三条正则 + ByteLevel 映射 + merges 合并。
   V3 / R1 / V4-Pro / V4.1-Flash 共用同一份 128000 基础词表，所以一个词表覆盖全部模型。
 - `web_search` / `fetch_url` 由输入框的「搜索」「阅读链接」开关控制，其余工具由「工具」开关控制；
   官方联网模式下「工具」开关会被禁用（互斥）
-- **命令执行（v1.7.0，默认关闭）**：设置 → 生成 → 「开启命令执行 cmd_run」。开启后模型可在本机
+- **命令执行（v1.7.0，默认关闭）**：设置 → 生成 → 「开启命令执行 cmd」。开启后模型可在本机
   `cmd.exe` 直接执行任意命令（**不经过沙箱**，可读写文件、访问网络）。前端按 `cmdEnabled` 过滤下发，
   服务端 `tools.call()` 再校验一次——即使浏览器缓存了旧定义、或直接调 `/api/tools/call`，未开启时一律拒绝。
   默认超时 30 秒（最大 120 秒），输出上限 6 万字节（约 2 万字符），cmd 的 GBK 中文输出按替换字符数自动选解码。
@@ -335,7 +335,7 @@ myplugin.zip
 
 | 侧 | hook 点 | 能力 API |
 |---|---|---|
-| `json` | 91 | 90 |
+| `json` | 91 | 92 |
 | `js` / `py` | 169 | 200 |
 
 hook 覆盖：消息 / 上下文 / 请求响应 / 工具 / 会话 / 分组 / 设置 / 存储 / 界面 / 网络 / 应用 / 插件 / 模型 / 子智能体 / 附件 / 检索 / 用量。
@@ -420,7 +420,7 @@ Cdcp.run
 #### Python 插件（v1.16.6：完整能力 + 可指定解释器）
 
 `scripts/*.py` 由一个**长驻** Python 子进程执行，通过 JSON Lines 双工协议与宿主通信，
-脚本里 `import cdcp` 就能拿到与 js 插件**同一套接口**（200 个 API、169 个 hook）：
+脚本里 `import cdcp` 就能拿到与 js 插件**同一套接口**（203 个 API、169 个 hook）：
 
 ```python
 import cdcp
@@ -614,7 +614,7 @@ Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续�
 | 思考块展开状态保持 | v1.15.0 | 手动打开的历史思考块在重绘 / 模型状态切换后不被关闭，内容按消息 id 精确定位 |
 | 输入草稿按会话保留 | v1.15.0 | 切走时保留、切回时恢复；只存内存，刷新即丢，发送后作废 |
 | 会话草稿与思考块 | v1.15.0 | 输入草稿按会话保留（内存）、历史思考块展开状态不被重绘重置 |
-| **CPL 扩展加载器** | v1.16.0 | 插件 zip 安装 / 启停 / 卸载 / 热重载；169 个 hook + 200 个 API；json / js / ts / py / lua / ruby 六种写法 |
+| **CPL 扩展加载器** | v1.16.0 | 插件 zip 安装 / 启停 / 卸载 / 热重载；169 个 hook + 203 个 API；json / js / ts / py / lua / ruby 六种写法 |
 | 插件管理独立页 | v1.16.0 | 插件管理器是整页 `/cpl`（云端走 `#/cpl`），设置里点「插件」直接跳转，不再占用设置弹窗 |
 | 内置工具插件化 | v1.16.0 | 44 个内置工具全部通过 CPL 注册表登记，以后加工具走同一套注册 |
 | 上下文压缩 `compress_history` | v1.16.0 | 调子模型压缩历史，保留最近 N 条，报告节省 token |
@@ -655,10 +655,10 @@ deepseek-chatbox/
 │  ├─ cpl.cjs              引擎：装载/生命周期/hook 分发/沙箱/用户隔离
 │  ├─ ids.cjs              ID 体系（namespace@版本条件:方法名，含区间与比较符）
 │  ├─ registry.cjs         注册表：工具/hook/API/UI、冲突仲裁、before-after 拓扑排序
-│  ├─ catalog.cjs          接口目录（169 hook / 200 API，含 json 子集）
+│  ├─ catalog.cjs          接口目录（169 hook / 203 API，含 json 子集）
 │  ├─ package.cjs          插件包校验（data.json、方法定义、路径安全）
 │  ├─ zip.cjs              零依赖 zip 读取
-│  ├─ api.cjs              能力桥（200 个 API 的实现）
+│  ├─ api.cjs              能力桥（203 个 API 的实现）
 │  ├─ jsruntime.cjs        js 运行时：生成 cdcp 库（index.js + index.d.ts）
 │  ├─ tsruntime.cjs        ts 转译：Node 内置类型擦除 + ESM→CJS 改写
 │  ├─ pyruntime.cjs        py 运行时：生成 cdcp 包 + 长驻子进程 JSON-Lines 协议
@@ -676,12 +676,14 @@ deepseek-chatbox/
 │  ├─ cpl-plugin.md        插件开发指南（包结构 / data.json / 五种写法 / 依赖与版本条件）
 │  ├─ cpl-ts.md            TypeScript 插件（转译规则 / 多文件 / 类型补全）
 │  ├─ cpl-langs.md         Lua / Ruby 插件
-│  ├─ cpl-api.md           200 个 API 全表
+│  ├─ cpl-api.md           203 个 API 全表
 │  ├─ cpl-hooks.md         169 个 hook 全表
 │  └─ builtin-tools.md     44 个内置工具清单
 ├─ data/                   运行时生成：设置 / 对话 / 附件 / 备份
 ├─ package.json
-├─ .github/workflows/nightly.yml  每夜构建（artifact + nightly prerelease），见 §3.3
+├─ Dockerfile / docker-compose.yml / .dockerignore  Linux 与容器部署，见 §3.3
+├─ config.json             服务端配置（端口 / 数据目录 / 日志 / 功能开关与上限）
+├─ .github/workflows/nightly.yml  每夜构建（artifact + nightly prerelease），见 §3.4
 ├─ scripts/check.mjs       一键自检（语法 / 元数据 / 起服务实测 / 仓库状态），见 §3.2
 ├─ scripts/gen-docs.mjs    生成 CPL 文档（docs/ 与 GitHub Wiki 同源）
 ├─ 启动.bat                纯 ASCII + CRLF（chcp 65001 让程序中文日志正常显示），双击即用（源码版）
@@ -716,6 +718,16 @@ deepseek-chatbox/
 │  ├─ assets/              logo-wordmark.svg / logo-whale.svg
 │  └─ vendor/              marked · highlight.js · katex(+fonts) · mermaid
 ```
+
+## 2.x 许可证与免责
+
+本项目以 **GNU Affero 通用公共许可证 v3（AGPL-3.0-or-later）** 发布，全文见 `LICENSE`。
+
+- 可以自由使用、修改、分发，包括商用。
+- 分发修改版，或把修改版以网络服务方式提供给别人用，都必须以同一协议开放对应源码。
+- 作者：Chengxidaxia（https://github.com/Chengxidaxia）。
+
+免责：本程序按「现状」提供，不附带任何明示或默示担保。数据丢失、API 费用、第三方服务中断、模型输出错误等风险由使用者自行承担；API Key 与对话数据只保存在本机，不上传作者服务器。
 
 ---
 
@@ -780,13 +792,33 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 - 服务端自检用的临时 `--data-dir`，不会动到 `data/` 里的真实会话与 Key。
 
 
-### 3.3 每夜构建
+### 3.3 Docker / Linux
+
+非 Windows 平台直接用 Node 跑即可（`node server.mjs`），`cmd` 工具会自动改用 `sh -c`。
+镜像里不需要额外依赖：
+
+```bash
+docker build -t deepseek-chatbox .
+docker run -d --name chatbox -p 17321:17321 \
+  -v "$PWD/data:/data" -v "$PWD/config.json:/app/config.json:ro" \
+  deepseek-chatbox
+# 或者
+DEEPSEEK_API_KEY=sk-... docker compose up -d
+```
+
+- 数据在挂出来的 `data/`（容器内 `/data`），删容器不丢。
+- 首次启动的口令在 `data/lan.json`，也在容器日志里；纯内网可以给 CMD 加 `--local-only` 关掉。
+- 端口、日志级别、功能开关都在 `config.json`（挂成只读，容器内改不了）。
+- 镜像以 `node` 非 root 用户运行，`/data` 已 chown。
+
+### 3.4 每夜构建
 
 `.github/workflows/nightly.yml` 每天 UTC 19:00（北京 03:00）在 `windows-latest` 上构建，也可手动 `workflow_dispatch`：
 
 - 先跑 `node scripts/check.mjs --fast`，语法/元数据不过就不出包。
 - 产出 `DeepSeekChatBox-portable.zip`（exe + 说明）与 `DeepSeekChatBox-green.zip`（源码 + 当前 `node.exe`）。
 - 同时挂到该次 run 的 artifact（保留 90 天）与覆盖式 `nightly` prerelease（固定下载链接）。
+- **版本号独立**：`<最后一个正式版>.<总提交次数>`（如 `1.17.5.1234`），不写进 package.json，只用于标题、notes 与 artifact 名。
 - **同一个 commit 只构建一次**：上次构建的 sha 记在 `nightly-meta.json` 里，源码没变就直接跳过；
   手动 `workflow_dispatch` 勾 `force` 可强制重跑。
 - `nightly` 永远标记 prerelease，不占 latest；正式版仍由 `release.py` 打版本 tag。
@@ -909,7 +941,7 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 - 小工具（v1.7.0）：16 个工具全部加载；`calculator` 实测 `(128*0.85+32)/3=47`、`2^10+sqrt(81)=1033`，
   尝试 `__import__("os")` 被解析器拒绝（无 eval）；哈希 / Base64（含中文）/ URL 编码 / JSON 点路径 / 字数统计 / UUID / 随机抽取逐项通过
 - cmd 工具：开启时 `ver` 正确返回中文（GBK 自动解码），`ping -n 30` 配 1 秒超时被终止并标记；
-  关闭开关后直接调 `/api/tools/call` 被服务端拒绝；服务端请求构建实测关闭下发 14 个工具（无 `cmd_run`）、开启 15 个（含）
+  关闭开关后直接调 `/api/tools/call` 被服务端拒绝；服务端请求构建实测关闭下发 14 个工具（无 `cmd`）、开启 15 个（含）
 - 设置面板：截图核对红色危险提示与开关排版正常，无溢出
 
 ---

@@ -124,7 +124,13 @@ function createLan({ dataDir, log }) {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ token: v }),
       });
-      if (r.ok) { location.replace('/'); return; }
+      if (r.ok) {
+        // 回到来时的地址：路径、其它参数、hash（#/cpl 这类前端路由）都保留，只去掉 k
+        const u = new URL(location.href);
+        u.searchParams.delete('k');
+        location.replace(u.pathname + u.search + u.hash);
+        return;
+      }
       err.textContent = '口令不正确，请重新核对';
     } catch (e) {
       err.textContent = '连接失败：' + e.message;
@@ -153,11 +159,20 @@ function createLan({ dataDir, log }) {
         const rest = new URLSearchParams(url.searchParams);
         rest.delete('k');
         const qs = rest.toString();
-        res.writeHead(302, {
-          'set-cookie': `${COOKIE}=${TOKEN}; Path=/; Max-Age=${COOKIE_MAX_AGE}; SameSite=Lax; HttpOnly`,
-          location: url.pathname + (qs ? '?' + qs : ''),
-          'cache-control': 'no-store',
-        });
+        const target = url.pathname + (qs ? '?' + qs : '');
+        const cookie = `${COOKIE}=${TOKEN}; Path=/; Max-Age=${COOKIE_MAX_AGE}; SameSite=Lax; HttpOnly`;
+        // 导航请求用 HTML 中转：302 的 location 带不了 #hash，直接 302 会把 #/cpl 之类路由丢掉
+        if (/text\/html/i.test(String(req.headers.accept || ''))) {
+          res.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            'set-cookie': cookie,
+            'cache-control': 'no-store',
+          });
+          return res.end(`<!DOCTYPE html><meta charset="utf-8"><title>已通过</title>
+<script>location.replace(${JSON.stringify(target)} + location.hash);</script>
+<noscript><a href="${target}">继续</a></noscript>`), true;
+        }
+        res.writeHead(302, { 'set-cookie': cookie, location: target, 'cache-control': 'no-store' });
         return res.end(), true;
       }
 

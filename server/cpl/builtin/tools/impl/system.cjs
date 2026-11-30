@@ -13,8 +13,8 @@ const { subAgentConfig, sanitizeSubAgentPatch, runLocalSubAgent, testLocalSubAge
 module.exports = (ctx) => {
   const { store, definitions, call, log, dataDir } = ctx;
   return {
-    /* 本机命令执行：服务端 spawn cmd.exe，浏览器不参与；受设置开关与超时约束 */
-    async cmd_run(args = {}) {
+    /* 本机命令执行：服务端 spawn shell（Windows cmd.exe / 其它 sh -c），浏览器不参与 */
+    async cmd(args = {}) {
       const s = typeof store.rawSettings === 'function' ? store.rawSettings() : {};
       if (s.cmdEnabled !== true) {
         return { ok: false, text: '本机命令执行未开启：请到 设置 → 通用 → 允许执行本机命令 打开后再试。' };
@@ -125,7 +125,7 @@ module.exports = (ctx) => {
       const LIST_RE = /^(list|all|全部|全部工具|所有工具|列出|列出全部|目录)$/i;
       const isList = action === 'list' || args.list === true || (!action && LIST_RE.test(query));
       if (isList) {
-        // cmd_run 未开启时不出现在目录里，避免模型对着一个被服务端拒绝的工具空转
+        // cmd 未开启时不出现在目录里，避免模型对着一个被服务端拒绝的工具空转
         const raw = store.rawSettings && store.rawSettings();
         const cmdOn = raw?.cmdEnabled === true;
         const all = definitions.filter((d) => d.function.name !== 'find_tool' && (cmdOn || !d.meta?.cmd));
@@ -138,7 +138,7 @@ module.exports = (ctx) => {
         });
         return {
           ok: true,
-          text: `可用工具共 ${all.length} 个${cmdOn ? '' : '（cmd_run 未开启，未列出）'}：\n\n${lines.join('\n')}\n\n这只是目录，已全部加入下一轮可用。需要某个工具的完整参数定义，用 find_tool(query="工具名或任务描述") 检索。`,
+          text: `可用工具共 ${all.length} 个${cmdOn ? '' : '（cmd 未开启，未列出）'}：\n\n${lines.join('\n')}\n\n这只是目录，已全部加入下一轮可用。需要某个工具的完整参数定义，用 find_tool(query="工具名或任务描述") 检索。`,
           data: { action: 'list', names, count: all.length, listed: true },
         };
       }

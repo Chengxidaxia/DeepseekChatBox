@@ -409,14 +409,14 @@ export function deleteConversation(id) {
     const gone = convs[i];
     convs.splice(i, 1);
     saveConversations();
-    // 该会话是所属分组里最后一个的话，分组一起清掉：否则侧栏留一堆空分组
-    pruneEmptyGroups([gone.groupId]);
+    // 空分组保留：用户自己建的分组不该因为临时没内容就消失（v1.18.0 起）
+    void gone.groupId;
     return true;
   }
   return false;
 }
 
-/** 清掉已经没有任何会话的分组。传 candidateIds 时只检查这几个（避免误删刚建的空分组） */
+/** 手动清理空分组。注意：删除会话后不再自动调用它 —— 空分组保留是默认行为 */
 export function pruneEmptyGroups(candidateIds = null) {
   const used = new Set(convs.map((c) => c.groupId).filter(Boolean));
   const only = candidateIds ? new Set(candidateIds.filter(Boolean)) : null;
@@ -437,11 +437,7 @@ export function pruneEmptyGroups(candidateIds = null) {
 export function clearAllConversations() {
   convs = [];
   saveConversations();
-  // 清空聊天记录也把分组清掉（分组只是聊天记录的容器）
-  if (groups.length) {
-    groups = [];
-    saveGroups();
-  }
+  // 分组也保留：清空记录不等于删掉用户建好的分类
 }
 
 /** 导入：本地合并/替换后整体覆盖到服务端 */

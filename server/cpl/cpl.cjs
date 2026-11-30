@@ -1269,6 +1269,7 @@ function createCpl(opts = {}) {
     };
     writeJsonFile(path.join(dir, '_cpl-state.json'), state);
 
+    try { applyMixins(pkg.meta); } catch (e) { throw new Error(e.message); }
     const rt = buildRuntime(pkg, dir, state);
     plugins.set(ns, rt);
 
@@ -1286,6 +1287,47 @@ function createCpl(opts = {}) {
 
     await emit(prev ? 'cpl.upgrade' : 'cpl.install', { plugin: rt.meta, prevVersion: state.prevVersion });
     return publicPlugin(rt);
+  }
+
+  /**
+   * 把 mixins 声明的插件内容并进 meta（v1.18.0）。
+   * 合并的是「声明面」：permissions / requires / loadAfter / loadBefore / config。
+   * 顺序要求：mixin 必须已安装且启用，且沿链递归、检测循环。
+   */
+  function applyMixins(meta) {
+    const list = Array.isArray(meta.mixins) ? meta.mixins : [];
+    if (!list.length) return meta;
+    const seen = new Set([meta.ns]);
+    const acc = { permissions: [], requires: [], loadAfter: [], loadBefore: [], config: {} };
+    const walk = (refs) => {
+      for (const ref of refs) {
+        const p = tryParseRef(ref, { selfNs: meta.ns });
+        if (!p) throw new Error(`mixin 声明无法解析：${ref}`);
+        if (seen.has(p.ns)) throw new Error(`mixin 循环或重复：${p.ns}`);
+        seen.add(p.ns);
+        const dep = plugins.get(p.ns);
+        if (!dep) throw new Error(`mixin 依赖的插件未安装：${p.ns}`);
+        if (p.range && !matchVersion(p, dep.meta)) throw new Error(`mixin ${p.ns} 版本不满足 ${p.range.text}`);
+        walk(dep.meta.mixins || []);
+        acc.permissions.push(...(dep.meta.permissions || []));
+        acc.requires.push(...(dep.meta.requires || []));
+        acc.loadAfter.push(dep.meta.ns, ...(dep.meta.loadAfter || []));
+        acc.loadBefore.push(...(dep.meta.loadBefore || []));
+        Object.assign(acc.config, dep.meta.config || {});
+      }
+    };
+    walk(list);
+    meta.permissions = [...new Set([...meta.permissions, ...acc.permissions])];
+    meta.requires = [...new Set([...meta.requires, ...acc.requires])]
+      .filter((r) => (tryParseRef(r, { selfNs: meta.ns }) || {}).ns !== meta.ns);
+    meta.loadAfter = [...new Set([...meta.loadAfter, ...acc.loadAfter])]
+      .filter((r) => (tryParseRef(r, { selfNs: meta.ns }) || {}).ns !== meta.ns);
+    meta.loadBefore = [...new Set([...meta.loadBefore, ...acc.loadBefore])]
+      .filter((r) => (tryParseRef(r, { selfNs: meta.ns }) || {}).ns !== meta.ns);
+    meta.config = { ...acc.config, ...(meta.config || {}) };
+    meta.mixinsApplied = [...seen].filter((x) => x !== meta.ns);
+    if (process.env.MIX_DEBUG) console.error('MIXDBG', meta.ns, JSON.stringify(acc.permissions), JSON.stringify(meta.permissions));
+    return meta;
   }
 
   function buildRuntime(pkg, dir, state) {
@@ -1415,6 +1457,7 @@ function createCpl(opts = {}) {
         if (fileMap.has('_kv.json')) fileMap.delete('_kv.json');
         if (fileMap.has('_config.json')) fileMap.delete('_config.json');
         const pkg = parsePackage(fileMap, { source: 'zip' });
+        applyMixins(pkg.meta);
         const rt = buildRuntime(pkg, dir, state);
         plugins.set(ns, rt);
         list.push(rt);
@@ -1556,6 +1599,8 @@ function createCpl(opts = {}) {
       loadBefore: rt.meta.loadBefore,
       conflicts: rt.meta.conflicts,
       config: rt.meta.config,
+      mixins: rt.meta.mixins || [],
+      mixinsApplied: rt.meta.mixinsApplied || [],
       builtin: Boolean(rt.meta.builtin),
       enabled: rt.enabled,
       status: rt.status,
@@ -1578,6 +1623,36 @@ function createCpl(opts = {}) {
   function getPlugin(ns) {
     const rt = plugins.get(ns);
     return rt ? publicPlugin(rt) : null;
+  }
+
+  /** 写插件配置项（UI 控件改值走这里）；有缓存就改缓存，没有直接落盘 */
+  function setPluginConfig(ns, obj) {
+    const rt = plugins.get(ns);
+    if (!rt) return { ok: false, error: '插件不存在：' + ns };
+    const pairs = Object.entries(obj || {});
+    const m = cfgCache.get(ns);
+    if (m) {
+      for (const [k, v] of pairs) m.set(k, v);
+      return { ok: true, config: Object.fromEntries(m) };
+    }
+    try {
+      writeJsonFile(path.join(rt.dir, '_config.json'), Object.fromEntries(pairs));
+      return { ok: true, config: Object.fromEntries(pairs) };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  }
+
+  /** 移除某插件注册的 UI（id 为空时清全部），返回条数 */
+  function removeUi(ns, id) {
+    let n = 0;
+    for (let i = uiExt.length - 1; i >= 0; i--) {
+      if (uiExt[i].plugin !== ns) continue;
+      if (id && String(uiExt[i].id || '') !== id) continue;
+      uiExt.splice(i, 1);
+      n++;
+    }
+    return n;
   }
 
   function pushUi(ext) {
@@ -1624,6 +1699,7 @@ function createCpl(opts = {}) {
     // 分发
     emit, emitEvent, on, off, registerHookFor, unregisterHookFor, callTool,
     unmetRequires, dependentsOf,
+    pushUi, uiExtensions: uiSnapshot, removeUi, setPluginConfig,
     // 查询
     listPlugins, getPlugin, uiSnapshot, pushUi, pluginLog, logsFor, catalog,
     /** 当前生效的 python 解释器（含探测结果）；设置里改了路径会重新探测 */

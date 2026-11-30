@@ -1,6 +1,6 @@
 # CPL 接口文档
 
-> DeepSeek ChatBox v1.17.5（uniqueVersion `101705`）· 共 **200 个 API**、**169 个 hook**。
+> DeepSeek ChatBox v1.18.0（uniqueVersion `101800`）· 共 **203 个 API**、**169 个 hook**。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。
 
 ## 怎么调
@@ -201,7 +201,7 @@ HTTP 请求；`fetch` 返回结构化结果，`get/post/json` 是便捷封装
 | `fs.append` | 追加写文件 | `relPath`, `data` |
 | `fs.copy` | 复制文件 | `from`, `to` |
 
-## 界面（`ui.*`，12 个）
+## 界面（`ui.*`，15 个）
 
 声明式 UI：按钮、设置分区、侧栏项、命令、提示、通知
 
@@ -213,6 +213,9 @@ HTTP 请求；`fetch` 返回结构化结果，`get/post/json` 是便捷封装
 | `ui.confirm` | 确认框 | `text` |
 | `ui.addComposerButton` | 加输入区按钮 | `spec` |
 | `ui.addSettingsSection` | 加设置分区 | `spec` |
+| `ui.addPanel` | 在插槽里插入 HTML/CSS 片段（声明式 UI） | `spec` |
+| `ui.addSettingItem` | 注册一个设置项控件（输入框/开关/下拉/按钮…） | `spec` |
+| `ui.removeUi` | 移除自己注册的 UI | `id` |
 | `ui.addMessageAction` | 加消息操作 | `spec` |
 | `ui.addSidebarItem` | 加侧栏项 | `spec` |
 | `ui.addCommand` | 注册命令 | `spec` |

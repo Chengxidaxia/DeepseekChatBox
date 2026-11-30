@@ -52,7 +52,10 @@ export function openScopeSettings({ kind = 'conv', id, onChange } = {}) {
 
   function setScope(patch) {
     if (!custom()) return;
-    target.settings = { ...target.settings, ...patch, custom: true };
+    const mark = Object.prototype.hasOwnProperty.call(patch, 'systemPrompt')
+      ? { systemPromptSource: isGroup ? 'group' : 'conv' }
+      : {};
+    target.settings = { ...target.settings, ...patch, ...mark, custom: true };
     if (isGroup) updateGroup(target.id, { settings: target.settings });
     else updateConversation(target.id, { settings: target.settings });
     onChange?.({ scope: true });
@@ -63,7 +66,11 @@ export function openScopeSettings({ kind = 'conv', id, onChange } = {}) {
       const eff = isGroup
         ? { ...settings, ...(target.settings || {}) }
         : effectiveSettings(target);
-      target.settings = { ...stripMeta(eff), custom: true };
+      const cloned = stripMeta(eff);
+      // 拷整份设置做基线，但提示词不拷：让它继续跟随上层，改了上层立刻生效
+      delete cloned.systemPrompt;
+      delete cloned.systemPromptSource;
+      target.settings = { ...cloned, custom: true };
     } else {
       target.settings = {};
     }

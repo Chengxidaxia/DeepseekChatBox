@@ -710,8 +710,8 @@ module.exports = [
     meta: { cmd: true },
     type: 'function',
     function: {
-      name: 'cmd_run',
-      description: '【危险】在本机 Windows cmd.exe 执行一条命令并返回输出。只在用户明确要求执行本机命令、且设置里开启了「命令执行」开关时可用。可以运行 dir、ipconfig、ping、type 等任意 cmd 指令。有 30 秒默认超时与输出上限；工作目录可用 cwd 指定。',
+      name: 'cmd',
+      description: '【危险】在本机执行 shell 命令并返回输出（Windows 走 cmd.exe，Linux/macOS 走 sh -c；v1.18.0 前叫 cmd_run）。只在用户明确要求执行本机命令、且设置里开启了「命令执行」开关时可用。可以运行 dir、ipconfig、ping、type 等任意 cmd 指令。有 30 秒默认超时与输出上限；工作目录可用 cwd 指定。',
       parameters: {
         type: 'object',
         properties: {

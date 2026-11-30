@@ -22,6 +22,7 @@ import { openScopeSettings } from './scope.js';
 import { appPrompt, appConfirm } from './dialog.js';
 import { normalizeConv, visibleMessages, chainTail, messageVersions, appendBranch, selectVersion, cutAfter } from './branches.js';
 import { WHALE_PATHS } from './brand.js';
+import { loadPluginUi, panelNodes } from './plugin-ui.js';
 
 const state = {
   currentId: null,
@@ -650,6 +651,11 @@ function renderChat() {
 
 function welcomeView() {
   const wrap = h('div', { class: 'welcome' });
+  // 插件往欢迎页注册的片段（异步补，不挡首屏）
+  loadPluginUi().then(() => {
+    const extra = panelNodes('chat.welcome');
+    if (extra.length) wrap.append(...extra);
+  });
   const title = h('div', { class: 'welcome-title' }, [
     h('svg', { class: 'whale', viewBox: '0 0 27 23', html: WHALE_PATHS }),
     h('span', { text: state.currentId ? t('welcome') : t('welcomeBack') }),

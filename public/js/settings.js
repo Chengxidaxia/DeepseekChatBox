@@ -6,6 +6,7 @@ import { t } from './i18n.js';
 import { APP_NAME, APP_REPO, APP_RELEASES, getAppVersion, loadAppVersion } from './version.js';
 import { appConfirm } from './dialog.js';
 import { listModels, cachedModels } from './api.js';
+import { loadPluginUi, primePluginConfig, settingItemNodes } from './plugin-ui.js';
 
 let overlay = null;
 
@@ -105,6 +106,14 @@ function aboutTab() {
       row(t('aboutVersion'), versionSlot()),
       row(t('aboutBuild'), t('aboutBuildBody')),
     ]),
+    h('div', { class: 'set-section' }, [
+      h('div', { class: 'set-section-title', text: '作者与协议' }),
+      row('作者', link('https://github.com/Chengxidaxia', 'Chengxidaxia')),
+      row('许可证', link('https://www.gnu.org/licenses/agpl-3.0.html', 'AGPL-3.0-or-later')),
+      row('源码', link(APP_REPO, 'GitHub 仓库')),
+      h('div', { class: 'help', text: '本程序是自由软件，按 GNU Affero 通用公共许可证 v3 发布：可自由使用、修改、分发；分发修改版、或以网络服务方式提供修改版时，须以同一协议开放对应源码。' }),
+      h('div', { class: 'help', text: '免责声明：本程序按「现状」提供，不附带任何明示或默示担保。数据丢失、API 费用、第三方服务中断、模型输出错误等风险由使用者自行承担；API Key 与对话数据只保存在本机，不上传作者服务器。' }),
+    ]),
   ];
 }
 
@@ -202,6 +211,13 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
     if (tab === 'gen') body.append(...genTab());
     if (tab === 'data') body.append(...dataTab());
     if (tab === 'about') body.append(...aboutTab());
+    // 插件往当前分区注册的控件（异步补，先渲染宿主自己的内容）
+    if (tab !== 'plugins') {
+      loadPluginUi().then(primePluginConfig).then(() => {
+        const extra = settingItemNodes('settings.' + tab);
+        if (extra.length) body.append(...extra);
+      });
+    }
     syncTabUrl(tab);
   }
 
@@ -742,13 +758,13 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
         })(),
       ]),
       section('危险工具（默认关闭）', [
-      switchRow('开启命令执行 cmd_run',
+      switchRow('开启命令执行 cmd',
         '关闭时即使模型想调用也会被服务端拒绝。',
         settings.cmdEnabled === true, (v) => {
           saveSettings({ cmdEnabled: v });
           onChange?.({ cmdEnabled: true });
         },
-        '<strong>命令执行（危险，默认关闭）</strong>：开启后模型可调用 <code>cmd_run</code> 在<strong>本机 cmd.exe 直接执行任意命令</strong>，'
+        '<strong>命令执行（危险，默认关闭）</strong>：开启后模型可调用 <code>cmd</code> 在<strong>本机 cmd.exe 直接执行任意命令</strong>，'
         + '不经过沙箱，能读写文件、访问网络。仅在你明确需要本机自动化时打开，用完建议关掉。'
         + '执行有 30 秒默认超时与 2 万字符输出上限。'),
       switchRow('开启浏览器代码执行 eval',

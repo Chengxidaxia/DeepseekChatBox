@@ -87,7 +87,33 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
   /** 能力层：全局 ← 分组。决定「能不能用」，不含会话层 */
   function capabilitySettings(conv) {
     const g = conv && conv.groupId ? (store.listGroups() || []).find((x) => x.id === conv.groupId) : null;
-    return { ...store.rawSettings(), ...(g && g.settings ? g.settings : {}) };
+    const base = store.rawSettings();
+    const gs = g && g.settings ? { ...g.settings } : {};
+    // 分组里的 systemPrompt 只有在分组「自己设过」时才算数。
+    // 开启自定义时抄下来的那份是快照，留着会盖住之后对全局的修改（用户反馈的「改了分组没生效」）。
+    if (gs.systemPromptSource !== 'group') delete gs.systemPrompt;
+    return applyLimits({ ...base, ...gs });
+  }
+
+  /**
+   * config.json 的 limits：只能收紧，不能放宽。
+   * 必须在「全局 + 分组 + 会话」三层合并之后调用 —— 否则会话值会把钳制结果盖回去。
+   */
+  function applyLimits(out) {
+    const lim = typeof store.limits === 'function' ? store.limits() : {};
+    if (!lim || !Object.keys(lim).length) return out;
+    if (lim.allowCmd === false) out.cmdEnabled = false;
+    if (lim.allowEval === false) out.evalEnabled = false;
+    if (lim.allowSubAgent === false) out.subAgentEnabled = false;
+    const hardMin = (k) => {
+      const v = lim[k];
+      if (v === null || v === undefined) return;
+      if (k === 'toolTopK' || k === 'maxToolRounds') { out[k] = Math.min(Number(out[k]) || 0, v); return; }
+      const cur = Number(out[k]);
+      out[k] = Number.isFinite(cur) && cur > 0 ? Math.min(cur, v) : v;   // 0 = 不限，直接采用限制值
+    };
+    for (const k of ['toolTopK', 'maxToolRounds', 'contextLimit', 'maxInputTokens']) hardMin(k);
+    return out;
   }
 
   /** 生效设置 = 能力层 + 会话层；能力闸门只许收紧 */
@@ -95,11 +121,16 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
     const cap = capabilitySettings(conv);
     const sess = sessionOverride || (conv && conv.settings) || {};
     const out = { ...cap, ...sess };
+    // 系统提示词：只有「会话显式设置过」才用会话自己的那份。
+    // 否则全局改完，老会话还拿着当初抄下来的字符串，表现就是「改了没效果」。
+    const fromOverride = Boolean(sessionOverride && Object.prototype.hasOwnProperty.call(sessionOverride, 'systemPrompt'));
+    const convOwn = sess.systemPromptSource === 'conv';
+    if (!fromOverride && !convOwn) out.systemPrompt = cap.systemPrompt;
     for (const k of CAPABILITY_GATES) if (cap[k] === false) out[k] = false;
     if (cap.reminder && cap.reminder.enabled === false) {
       out.reminder = { ...(out.reminder || cap.reminder), enabled: false };
     }
-    return out;
+    return applyLimits(out);
   }
 
   /** 工具定义：一次取全，补回 meta 能力标记（历史插件工具可能没有） */

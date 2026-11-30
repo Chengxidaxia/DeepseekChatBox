@@ -126,8 +126,10 @@ function keyDecrypt(stored) {
   return Buffer.from(dpapiTransform('unprotect', String(stored).slice(KEY_ENC_PREFIX.length)), 'base64').toString('utf8');
 }
 
-function createStore({ dataDir, log = console.log, debug = null }) {
+function createStore({ dataDir, log = console.log, debug = null, defaults = null }) {
   const dbg = typeof debug === 'function' ? debug : () => {};
+  /* config.json 的 limits：只能收紧。由 server.mjs 启动时注入 */
+  let hardLimits = {};
   const dir = dataDir;
   const attachmentsDir = path.join(dir, 'attachments');
   const backupsDir = path.join(dir, 'backups');
@@ -159,7 +161,8 @@ function createStore({ dataDir, log = console.log, debug = null }) {
     fs.renameSync(tmp, file);
   }
 
-  let settings = Object.assign({}, DEFAULT_SETTINGS, readJson(settingsFile, {}));
+  // 文件里改过的键优先；缺的键用 config.json 的 defaults 兜底，再退回内置默认
+  let settings = Object.assign({}, DEFAULT_SETTINGS, (defaults && typeof defaults === 'object' ? defaults : {}), readJson(settingsFile, {}));
   settings.reminder = Object.assign({}, DEFAULT_SETTINGS.reminder, settings.reminder || {});
 
   /* API Key：启动时解密到内存（apiKeyEnc）；旧版明文自动迁移成 DPAPI 密文。 */
@@ -265,9 +268,30 @@ function createStore({ dataDir, log = console.log, debug = null }) {
     rawSettings() {
       return settings;
     },
+    applyLimits(limits) {
+      hardLimits = limits && typeof limits === 'object' ? { ...limits } : {};
+      return hardLimits;
+    },
+    limits() { return hardLimits; },
+
     patchSettings(patch) {
       if (patch && typeof patch === 'object') {
         dbg('[store] 改设置 ' + Object.keys(patch).join(','));
+        // 全局系统提示词变了：把「继承来的」会话副本清掉，让它们跟随新值。
+        // 会话里明确设过的（systemPromptSource=conv）保持不动。
+        if (Object.prototype.hasOwnProperty.call(patch, 'systemPrompt')) {
+          let cleared = 0;
+          for (const c of conversations) {
+            const st = c && c.settings;
+            if (!st || st.systemPromptSource === 'conv') continue;
+            if (st.systemPrompt !== undefined) { delete st.systemPrompt; cleared++; }
+            delete st.systemPromptSource;
+          }
+          if (cleared) {
+            dbg(`[store] 全局提示词变更，清理 ${cleared} 个会话的旧副本`);
+            saveConversations();
+          }
+        }
         for (const [k, v] of Object.entries(patch)) {
           if (k === 'hasKey' || k === 'keyPreview') continue;
           if (k === 'apiKey') {

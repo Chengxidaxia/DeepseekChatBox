@@ -1,6 +1,6 @@
 # 内置工具清单
 
-> v1.17.5 内置 **44 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
+> v1.18.0 内置 **44 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
 > 模型侧仍然是裸名调用（`current_time` 等），与历史行为完全兼容。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/builtin/tools/defs.cjs` 生成。
 
@@ -49,4 +49,4 @@
 | `find_tool` | 搜索本机可用的工具目录，或用 action="list" 列出全部工具。当你觉得现有工具不够用、或需要确认有没有能做某件事的工具时调用它。传入任务描述会返回最相关的工具及完整参数定义；传 action="list" 则返回全部工具的名字与一句话说明。返回的工具会在下一轮自动可用，可直接调用。 |
 | `sub_agent` | 把一件独立的事交给子智能体去做，拿回它的结论。target=cloud 用你自己的 DeepSeek API Key 调官方接口（消耗额度、能力强）；target=local 用本机模型：Ollama 原生协议或任意 OpenAI 兼容接口（地址/Key/模型/思考强度/工具调用/图片输入都在设置里配）。子智能体继承当前会话的系统提示与工具链，可多轮调用工具。target=local 且 action=config 可读写本地子智能体配置，action=test 测试接口连通性。 |
 | `eval` | 【危险】在当前浏览器标签页执行一段 JavaScript（支持顶层 await），返回 console 输出与表达式值。代码只运行在用户自己的浏览器里，碰不到服务器，但能读本页 localStorage（含 API Key）与登录态——只执行你信任的代码。默认关闭，需在设置里打开「eval」开关。 |
-| `cmd_run` | 【危险】在本机 Windows cmd.exe 执行一条命令并返回输出。只在用户明确要求执行本机命令、且设置里开启了「命令执行」开关时可用。可以运行 dir、ipconfig、ping、type 等任意 cmd 指令。有 30 秒默认超时与输出上限；工作目录可用 cwd 指定。 |
+| `cmd` | 【危险】在本机执行 shell 命令并返回输出（Windows 走 cmd.exe，Linux/macOS 走 sh -c；v1.18.0 前叫 cmd_run）。只在用户明确要求执行本机命令、且设置里开启了「命令执行」开关时可用。可以运行 dir、ipconfig、ping、type 等任意 cmd 指令。有 30 秒默认超时与输出上限；工作目录可用 cwd 指定。 |
