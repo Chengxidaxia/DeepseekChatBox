@@ -23,6 +23,7 @@ import { appPrompt, appConfirm } from './dialog.js';
 import { normalizeConv, visibleMessages, chainTail, messageVersions, appendBranch, selectVersion, cutAfter } from './branches.js';
 import { WHALE_PATHS } from './brand.js';
 import { loadPluginUi, panelNodes } from './plugin-ui.js';
+import { convFromEditRoute, renderContextEditor } from './context-edit.js';
 
 const state = {
   currentId: null,
@@ -304,6 +305,9 @@ function rowMenu(c, anchor, onClose) {
   };
   const items = [
     mk('i-edit', t('rename'), () => { renameConversation(c); }),
+    mk('i-layers', '编辑上下文', () => {
+      location.href = '/a/edit/s/' + encodeURIComponent(c.uuid || c.id);
+    }),
     mk(c.pinned ? 'i-pin-off' : 'i-pin', c.pinned ? t('unpin') : t('pin'), () => {
       updateConversation(c.id, { pinned: !c.pinned });
       renderSidebar();
@@ -3196,6 +3200,13 @@ async function boot() {
   setLang(settings.lang);
   applyStatic();
   applyTheme();
+
+  // 上下文编辑器 /a/edit/s/<uuid>：静止页面，不初始化聊天、不参与会话路由
+  const editConv = convFromEditRoute();
+  if (editConv) {
+    document.body.append(renderContextEditor(editConv));
+    return;
+  }
 
   // 独立页 /cpl：整页插件管理器，不初始化聊天界面、不参与会话路由
   //（必须在 syncRoute 之前返回，否则地址栏会被改回 '/'）
