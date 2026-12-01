@@ -6,7 +6,7 @@
  * 支持删除消息、任意位置插入消息（user / assistant / system），不要求一问一答成对。
  */
 
-import { h } from './util.js';
+import { h, toast } from './util.js';
 import { allConversations } from './store.js';
 
 const ROLES = [
@@ -137,7 +137,7 @@ export function renderContextEditor(conv) {
     } catch (e) {
       btn.disabled = false;
       btn.textContent = old;
-      alert('保存失败：' + e.message);
+      toast('保存失败：' + e.message);
     }
   };
 
