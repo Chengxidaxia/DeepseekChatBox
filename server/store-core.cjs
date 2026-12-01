@@ -433,6 +433,39 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
       return 0;
     },
 
+    /**
+     * 用编辑后的上下文整体替换消息树（上下文编辑器用）。
+     * list = [{ id?, role, content }]，顺序即最终顺序；重建线性分支链。
+     * 只保留 role/content/createdAt，工具调用等派生字段丢弃（避免链与 tool_calls 对不上）。
+     */
+    replaceContext(convId, list) {
+      const c = this.getConversation(convId);
+      if (!c) return { ok: false, error: '会话不存在' };
+      if (!Array.isArray(list)) return { ok: false, error: 'messages 必须是数组' };
+      if (list.length > 4000) return { ok: false, error: '消息太多（上限 4000 条）' };
+      const roles = new Set(['user', 'assistant', 'system']);
+      const keep = new Set((c.messages || []).map((m) => m.id));
+      const out = [];
+      for (const raw of list) {
+        const role = String(raw && raw.role || '');
+        if (!roles.has(role)) return { ok: false, error: `未知角色：${role}` };
+        const content = String(raw && raw.content || '');
+        if (content.length > 200000) return { ok: false, error: '单条内容超过 200000 字符' };
+        const id = raw && raw.id && keep.has(String(raw.id)) ? String(raw.id) : 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        out.push({ id, role, content, createdAt: Number(raw && raw.createdAt) || Date.now() });
+      }
+      // 线性重建：parentId 指向前一条，selectedChildId 指向后一条
+      for (let i = 0; i < out.length; i++) {
+        out[i].parentId = i === 0 ? null : out[i - 1].id;
+        out[i].selectedChildId = i === out.length - 1 ? null : out[i + 1].id;
+      }
+      c.messages = out;
+      c.rootMessageId = out.length ? out[0].id : null;
+      c.updatedAt = Date.now();
+      saveConversations();
+      return { ok: true, count: out.length, rootMessageId: c.rootMessageId, messages: out };
+    },
+
     /* ------------------ 增量写入（服务端对话 run 专用） ------------------ */
     /**
      * 追加消息并建分支：等价前端 branches.appendBranch。

@@ -876,6 +876,14 @@ const requestHandler = async (req, res) => {
 
     /* ------------------------------- CPL ------------------------------- */
     /* ---------------------- 插件 UI 扩展 ---------------------- */
+    /* 上下文编辑器：整体替换消息树 */
+    if (p.startsWith('/api/conversations/') && p.endsWith('/context') && method === 'PUT') {
+      const id = decodeURIComponent(p.slice('/api/conversations/'.length, -'/context'.length));
+      const body = await readJson(req);
+      const r = store.replaceContext(id, body && body.messages);
+      return sendJson(res, r.ok ? 200 : 400, r);
+    }
+
     if (p === '/api/cpl/ui' && method === 'GET') {
       return sendJson(res, 200, { extensions: cpl.uiExtensions() });
     }
