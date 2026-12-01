@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.18.0**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.18.1**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -136,6 +136,7 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 | 多轮上下文 | 无状态 API，客户端拼接完整历史 |
 | 会话标题 | 首次请求带 `title: {enabled: true}`，读 `delta.title`；失败用首条消息兜底 |
 | 继续生成 | `base_url/ beta` + 最后一条 assistant 加 `prefix: true` |
+| 上下文编辑器（v1.18.1） | 会话「…」菜单 → 编辑上下文，地址即 `/a/edit/s/<uuid>`（把对话链接里的 `chat` 换成 `edit`）。编辑期间上下文静止：可删除消息、任意位置插入任意角色（user / assistant / system，不要求成对）、直接改内容，保存后按新顺序重建分支链并回到对话 |
 | 重新生成 / 编辑重发 | **不截断**：在同一父节点下挂新分支，旧回答保留；消息下方 `‹ 1 / 2 ›` 可来回切换（移植官方 `branches.ts` 的 `parentId` + `selectedChildId` 树） |
 | 用量与费用 | `usage`（prompt/completion/cache hit/reasoning/tool）逐条展示，按设置里的**峰谷单价**估算并标注「高峰价/空闲价」；**单价档位在收到 usage 的那一刻按消息发送时间定档并落盘**（`message.cost`），之后跨时段、改价都不回溯，历史费用不会漂 |
 
