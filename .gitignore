@@ -8,6 +8,7 @@ portable/build/
 portable/dist/
 *.exe
 *.zip
+*.tar.gz
 
 # 依赖
 node_modules/

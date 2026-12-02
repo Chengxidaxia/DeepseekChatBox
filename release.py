@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """DeepSeek ChatBox 一键发版
 
-流程：升版本号 → 重建便携 exe → 打两个 zip → 提交 & 打 tag → 推送 → 建 GitHub Release
+流程：升版本号 → 重建便携 exe → 打两个 zip → 打 Linux 绿色版 tar.gz → 建镜像 tar.gz
+      → 提交 & 打 tag → 推送 → 建 GitHub Release（资产名统一 名称-系统-架构-版.后缀）
 
 用法：
     python release.py 1.12.5                    # 网页版：v1.12.5（不带构建号）
@@ -33,8 +34,23 @@ GREEN = os.path.join(ROOT, '.build', 'green', 'DeepSeekChatBox')
 PORTABLE_EXE = os.path.join(ROOT, 'portable', 'dist', 'DeepSeekChatBox.exe')
 PORTABLE_MANUAL = os.path.join(ROOT, 'portable', 'dist', '使用说明.txt')
 GREEN_MANUAL = os.path.join(GREEN, '使用说明.txt')
-ZIP_PORTABLE = os.path.join(ROOT, 'DeepSeekChatBox-portable.zip')
-ZIP_GREEN = os.path.join(ROOT, 'DeepSeekChatBox-green.zip')
+
+# ---------------------------------------------------------------------------
+# 产物命名：名称-系统-架构-版.后缀
+# 「版」是版别（便携版 / 绿色版 / 容器版），**不是版本号**；版本号只出现在
+# tag、Release 标题和程序内部。系统与架构用 ASCII，避免解压工具乱码。
+# ---------------------------------------------------------------------------
+NAME = 'DeepSeekChatBox'
+
+
+def asset(system: str, arch: str, edition: str, ext: str) -> str:
+    return os.path.join(ROOT, f'{NAME}-{system}-{arch}-{edition}{ext}')
+
+
+ZIP_PORTABLE = asset('Windows', 'x64', '便携版', '.zip')
+ZIP_GREEN = asset('Windows', 'x64', '绿色版', '.zip')
+TAR_GREEN = {a: asset('Linux', a, '绿色版', '.tar.gz') for a in ('x64', 'arm64')}
+TAR_DOCKER = asset('Linux', 'x64', '容器版', '.tar.gz')
 
 OK = '  ✓'
 WARN = '  !'
@@ -272,7 +288,7 @@ def default_notes(ver: str) -> str:
             '### 升级\n\n覆盖程序即可，`data/` 目录向后兼容。\n')
 
 
-def create_release(ver: str, title: str, notes_file: str | None) -> str:
+def create_release(ver: str, title: str, notes_file: str | None, assets: list[str]) -> str:
     print('5. 建 GitHub Release')
     tag = f'v{ver}'
     if notes_file and os.path.exists(notes_file):
@@ -284,7 +300,6 @@ def create_release(ver: str, title: str, notes_file: str | None) -> str:
         print(OK, '说明自动生成：提交信息汇总')
 
     exists = sh(['gh', 'release', 'view', tag, '--json', 'tagName'], check=False).returncode == 0
-    assets = [ZIP_PORTABLE, ZIP_GREEN]
     if exists:
         sh(['gh', 'release', 'edit', tag, '--title', title, '--notes-file', path])
         sh(['gh', 'release', 'upload', tag, *assets, '--clobber'])
@@ -335,8 +350,9 @@ def main() -> None:
     else:
         build_exe()
     sync_green()
+    assets = [p for p in (ZIP_PORTABLE, ZIP_GREEN) if os.path.exists(p)]
     tag = git_release(ver, title, message)
-    url = create_release(ver, title, a.notes)
+    url = create_release(ver, title, a.notes, assets)
 
     # 网页版不读写构建计数器（build-count.json 仅为历史留档）
 
