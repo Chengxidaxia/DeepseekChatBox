@@ -409,11 +409,30 @@ function ensureTls() {
   const PASS = 'chatbox-tls';
   if (fs.existsSync(pfx)) return { pfx: fs.readFileSync(pfx), passphrase: PASS };
 
-  if (process.platform !== 'win32') {
-    throw new Error('自动生成证书只支持 Windows；请用 --cert/--key 指定 PEM，或把 cert.pem/key.pem 放进 data/tls/');
-  }
   fs.mkdirSync(dir, { recursive: true });
   const names = ['localhost', '127.0.0.1', ...lanAddresses()];
+
+  /* 非 Windows：优先用 openssl 现场签一张自签 PEM（Linux 基本都带；Alpine 装 openssl 即可） */
+  if (process.platform !== 'win32') {
+    const san = ['DNS:localhost', 'IP:127.0.0.1', ...lanAddresses().map((x) => `IP:${x}`)].join(',');
+    try {
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1825',
+        '-keyout', pemKey, '-out', pemCert,
+        '-subj', '/CN=DeepSeek ChatBox', '-addext', `subjectAltName=${san}`,
+      ], { stdio: 'pipe', timeout: 40000 });
+    } catch (e) {
+      const why = String(e.stderr || e.message || '').split('\n').filter(Boolean).slice(-1)[0] || '';
+      throw new Error('自动签证书失败（需要 openssl 命令）：' + why
+        + '；也可以自己签，然后把 cert.pem / key.pem 放进 data/tls/，或用 --cert/--key 指定');
+    }
+    if (!fs.existsSync(pemCert) || !fs.existsSync(pemKey)) {
+      throw new Error('证书生成失败（data/tls/cert.pem 不存在）');
+    }
+    log('[tls] 已用 openssl 生成自签证书：' + dir);
+    return { cert: fs.readFileSync(pemCert), key: fs.readFileSync(pemKey) };
+  }
+
   const ps = [
     "$ErrorActionPreference='Stop'",
     `$dns=@(${names.map((x) => `'${x}'`).join(',')})`,
