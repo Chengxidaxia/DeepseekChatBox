@@ -82,52 +82,17 @@ function migratePrices(p) {
   return out;
 }
 
-/* -------------------- API Key 静态加密（Windows DPAPI） --------------------
- * 通过系统自带 PowerShell 调 System.Security.Cryptography.ProtectedData
- * （底层 CryptProtectData，CurrentUser 范围），纯 Node、零 npm 依赖。
- * 密文只能被同一个 Windows 用户解开：文件被拷到别的机器/别的账户、或误传进
- * 备份与压缩包时，泄漏的只是密文。非 Windows 或调用失败时回退明文并告警。
+/* -------------------- API Key 静态加密（Windows DPAPI / 其它平台 AES-GCM） --------------------
+ * 具体实现见 server/secret.cjs：Windows 用 DPAPI 绑当前账户，Linux/macOS/容器用
+ * AES-256-GCM + data/.key（权限 600）。密文前缀 dpapi: / aes: 按前缀路由。
+ * 没有可用加密手段时回退明文并告警。
  */
-const KEY_ENC_PREFIX = 'dpapi:';
-let _dpapiOk = null;
-
-function dpapiSupported() {
-  if (process.platform !== 'win32') return false;
-  if (_dpapiOk !== null) return _dpapiOk;
-  try {
-    const r = require('node:child_process').spawnSync('powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '$PSVersionTable.PSVersion.Major'],
-      { encoding: 'utf8', timeout: 10000, windowsHide: true });
-    _dpapiOk = r.status === 0 && /^\d+/.test(String(r.stdout || '').trim());
-  } catch { _dpapiOk = false; }
-  return _dpapiOk;
-}
-
-function dpapiTransform(mode, b64) {
-  const body = mode === 'protect'
-    ? "$b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());$e=[Security.Cryptography.ProtectedData]::Protect($b,$null,'CurrentUser');[Console]::Out.Write([Convert]::ToBase64String($e))"
-    : "$b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());$d=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser');[Console]::Out.Write([Convert]::ToBase64String($d))";
-  const script = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;" + body;
-  const r = require('node:child_process').spawnSync('powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-    { input: b64, encoding: 'utf8', timeout: 20000, windowsHide: true });
-  if (r.status !== 0 || !String(r.stdout || '').trim()) {
-    const err = String(r.stderr || 'powershell 返回空').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ');
-    throw new Error(err.slice(0, 300));
-  }
-  return String(r.stdout).trim();
-}
-
-function keyEncrypt(text) {
-  return KEY_ENC_PREFIX + dpapiTransform('protect', Buffer.from(text, 'utf8').toString('base64'));
-}
-
-function keyDecrypt(stored) {
-  return Buffer.from(dpapiTransform('unprotect', String(stored).slice(KEY_ENC_PREFIX.length)), 'base64').toString('utf8');
-}
+const { createSecretBox } = require('./secret.cjs');
 
 function createStore({ dataDir, log = console.log, debug = null, defaults = null }) {
   const dbg = typeof debug === 'function' ? debug : () => {};
+  const secret = createSecretBox({ dataDir, log });
+  const KEY_ENC = new RegExp('^(dpapi|aes):');
   /* config.json 的 limits：只能收紧。由 server.mjs 启动时注入 */
   let hardLimits = {};
   const dir = dataDir;
@@ -169,28 +134,26 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
   let apiKeyPlain = '';
   (function initApiKey() {
     const enc = settings.apiKeyEnc;
-    if (enc && String(enc).startsWith(KEY_ENC_PREFIX)) {
+    if (enc && KEY_ENC.test(String(enc))) {
       try {
-        apiKeyPlain = keyDecrypt(String(enc));
+        apiKeyPlain = secret.decrypt(String(enc));
       } catch (e) {
-        log('[store] API Key 解密失败（换过 Windows 账户/机器？），请在设置里重新填写：' + e.message);
+        log('[store] API Key 解密失败（换过账户/机器？），请在设置里重新填写：' + e.message);
         apiKeyPlain = '';
       }
       return;
     }
     if (settings.apiKey) {
       apiKeyPlain = String(settings.apiKey);
-      if (dpapiSupported()) {
-        try {
-          settings.apiKeyEnc = keyEncrypt(apiKeyPlain);
-          delete settings.apiKey;
-          writeAtomic(settingsFile, settings);
-          log('[store] API Key 已用 Windows DPAPI 加密（绑定当前用户）');
-        } catch (e) {
-          log('[store] API Key 加密失败，暂以明文保存：' + e.message);
-        }
-      } else {
-        log('[store] 本机不支持 DPAPI，API Key 以明文保存');
+      try {
+        settings.apiKeyEnc = secret.encrypt(apiKeyPlain);
+        delete settings.apiKey;
+        writeAtomic(settingsFile, settings);
+        log(secret.kind() === 'dpapi'
+          ? '[store] API Key 已用 Windows DPAPI 加密（绑定当前用户）'
+          : '[store] API Key 已用 AES-256-GCM 加密（密钥 data/.key）');
+      } catch (e) {
+        log('[store] API Key 加密失败，暂以明文保存：' + e.message);
       }
     }
   })();
@@ -299,11 +262,9 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
             apiKeyPlain = key;
             delete settings.apiKey;
             delete settings.apiKeyEnc;
-            if (key && dpapiSupported()) {
-              try { settings.apiKeyEnc = keyEncrypt(key); }
+            if (key) {
+              try { settings.apiKeyEnc = secret.encrypt(key); }
               catch (e) { settings.apiKey = key; log('[store] API Key 加密失败，暂以明文保存：' + e.message); }
-            } else if (key) {
-              settings.apiKey = key;
             }
             continue;
           }
