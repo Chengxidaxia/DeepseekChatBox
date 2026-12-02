@@ -20,13 +20,17 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
+import urllib.request
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -49,8 +53,9 @@ def asset(system: str, arch: str, edition: str, ext: str) -> str:
 
 ZIP_PORTABLE = asset('Windows', 'x64', '便携版', '.zip')
 ZIP_GREEN = asset('Windows', 'x64', '绿色版', '.zip')
-TAR_GREEN = {a: asset('Linux', a, '绿色版', '.tar.gz') for a in ('x64', 'arm64')}
-TAR_DOCKER = asset('Linux', 'x64', '容器版', '.tar.gz')
+# 架构目前只出 x64；加别的架构是明确指令才做
+TAR_GREEN = {'x64': asset('Linux', 'x64', '绿色版', '.tar.gz')}
+TAR_DOCKER = {'x64': asset('Linux', 'x64', '容器版', '.tar.gz')}
 
 OK = '  ✓'
 WARN = '  !'
@@ -248,10 +253,187 @@ def sync_green() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# 4. Linux 绿色版（自带 node 运行时，解压即用）
+# --------------------------------------------------------------------------- #
+NODE_LINUX_VER = '22.14.0'
+NODE_CACHE = os.path.join(ROOT, '.build', 'node-cache')
+LINUX_STAGE = os.path.join(ROOT, '.build', 'linux')
+LINUX_TAR_MTIME = 1735689600  # 2025-01-01，固定时间戳让产物可复现
+
+LINUX_MANUAL = """DeepSeek ChatBox Linux 绿色版
+==================================================
+
+【怎么用】
+1. 解压：tar -xzf {tar}
+2. 进目录：cd {dir}
+3. 启动：./启动.sh            （包里带了 node，不用另装）
+4. 浏览器会自己打开；没打开就手动访问 http://127.0.0.1:17321/
+5. 点左下角「设置」填 API Key（sk- 开头），关闭设置即可对话
+   只想看看界面：地址后面加 ?demo=1
+
+【手机用（同一个 WiFi）】
+启动后终端会打印一行 Phone: http://192.168.x.x:17321/?k=xxxx，手机浏览器打开，
+第一次输一次口令（就是 ?k= 后面那串）。数据和 Key 都留在电脑上。
+
+【常用参数】
+  ./启动.sh --local-only        只监听 127.0.0.1，手机连不上
+  ./启动.sh --port 8080         换端口
+  ./启动.sh --https             自签证书开 HTTPS（需要 openssl 命令）
+  ./启动.sh --data-dir /srv/data  数据放别处
+  ./启动.sh --config ./my.json  用指定配置文件
+
+【后台常驻】
+  nohup ./启动.sh >/tmp/chatbox.log 2>&1 &
+  或参考包里的 deploy/deepseek-chatbox.service（systemd，改路径后启用）
+
+【数据与安全】
+- 对话、设置、附件都在 data/ 里，备份它就行；删掉等于清空。
+- API Key 用 AES-256-GCM 加密保存，密钥是 data/.key（权限 600）。
+  别把 .key 一起传出去；丢了只需在设置里重填 Key。
+- 默认监听 0.0.0.0 并带一次性口令；纯本机用请加 --local-only。
+- config.json 能改端口 / 数据目录 / 日志级别 / 功能开关与上限，命令行参数优先级更高。
+
+【卸载】
+删掉整个目录即可，不留系统痕迹。
+"""
+
+def http_get(url: str, dest: str) -> None:
+    """下载；dest 已存在时按 Range 续传（断过的半截文件能接着用）。"""
+    have = os.path.getsize(dest) if os.path.exists(dest) else 0
+    headers = {'User-Agent': 'chatbox-release/1.0'}
+    if have:
+        headers['Range'] = f'bytes={have}-'
+        print(' ', f'续传：已有 {have / 1048576:.1f} MB')
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=120) as r:
+        code = getattr(r, 'status', 200)
+        mode = 'ab' if (have and code == 206) else 'wb'
+        with open(dest, mode) as f:
+            shutil.copyfileobj(r, f)
+
+
+def node_runtime(arch: str) -> str:
+    """取 node 官方 linux 运行时（带缓存 + sha256 校验），返回解压目录。"""
+    name = f'node-v{NODE_LINUX_VER}-linux-{arch}'
+    out = os.path.join(NODE_CACHE, name)
+    if os.path.exists(os.path.join(out, 'bin', 'node')):
+        print(OK, f'node {NODE_LINUX_VER}/{arch} 用缓存')
+        return out
+
+    os.makedirs(NODE_CACHE, exist_ok=True)
+    tgz = os.path.join(NODE_CACHE, name + '.tar.xz')
+    # 下载顺序：镜像 CDN 直链 → 镜像目录（会 302）→ 官方（这里只有几十 KB/s）
+    # 需要代理时加 --proxy http://127.0.0.1:端口，或先设 HTTPS_PROXY 环境变量
+    bases = [f'https://cdn.npmmirror.com/binaries/node/v{NODE_LINUX_VER}',
+             f'https://npmmirror.com/mirrors/node/v{NODE_LINUX_VER}',
+             f'https://nodejs.org/dist/v{NODE_LINUX_VER}']
+    if not os.path.exists(tgz):
+        for base in bases:
+            try:
+                print(' ', f'下载 {base}/{name}.tar.xz')
+                http_get(f'{base}/{name}.tar.xz', tgz)
+                break
+            except Exception as e:  # noqa: BLE001 下载失败就换镜像
+                print(WARN, f'{base} 失败：{e}')
+        if not os.path.exists(tgz):
+            raise SystemExit('✗ node 运行时下载失败（两个源都不通）')
+
+    # 校验 sha256；拿不到 SHA256SUMS 只告警
+    want = None
+    for base in bases:
+        try:
+            with urllib.request.urlopen(base + '/SHASUMS256.txt', timeout=60) as r:
+                for line in r.read().decode('utf-8', 'replace').splitlines():
+                    if line.endswith(name + '.tar.xz'):
+                        want = line.split()[0]
+                        break
+            if want:
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if want:
+        print(' ', '校验 sha256…')
+        h = hashlib.sha256()
+        with open(tgz, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+        if h.hexdigest() != want:
+            os.remove(tgz)
+            raise SystemExit('✗ node 运行时 sha256 不匹配，已删除，重跑一次')
+        print(OK, 'sha256 校验通过')
+    else:
+        print(WARN, '拿不到 SHA256SUMS，跳过校验')
+
+    with tarfile.open(tgz, 'r:xz') as tf:
+        tf.extractall(NODE_CACHE)
+    if not os.path.exists(os.path.join(out, 'bin', 'node')):
+        raise SystemExit('✗ node 运行时解压后找不到 bin/node')
+    return out
+
+
+def _tar_add(zf: tarfile.TarFile, src: str, arc: str, mode: int | None = None) -> None:
+    ti = zf.gettarinfo(src, arc)
+    ti.uid = ti.gid = 0
+    ti.uname = ti.gname = 'root'
+    ti.mtime = LINUX_TAR_MTIME
+    if mode is not None:
+        ti.mode = mode
+    if ti.isreg():
+        with open(src, 'rb') as f:
+            zf.addfile(ti, f)
+    else:
+        zf.addfile(ti)
+
+
+def build_linux(ver: str, arch: str) -> str:
+    """组装 Linux 绿色版目录并打 tar.gz，返回产物路径。"""
+    out = TAR_GREEN[arch]
+    print(f'4. 打 Linux 绿色版（{arch}）')
+    node_dir = node_runtime(arch)
+
+    stage = os.path.join(LINUX_STAGE, f'{arch}-{ver}')
+    app = os.path.join(stage, NAME)
+    for name in ('public', 'server'):
+        shutil.copytree(os.path.join(ROOT, name), os.path.join(app, name), dirs_exist_ok=True)
+    for f in ('server.mjs', 'package.json', 'config.json', 'README.md', 'LICENSE', '启动.sh'):
+        shutil.copy2(os.path.join(ROOT, f), os.path.join(app, f))
+    # 运行时只带二进制和许可，别把 npm / include 塞进包里
+    os.makedirs(os.path.join(app, 'node', 'bin'), exist_ok=True)
+    shutil.copy2(os.path.join(node_dir, 'bin', 'node'), os.path.join(app, 'node', 'bin', 'node'))
+    for f in ('LICENSE', 'README.md'):
+        src = os.path.join(node_dir, f)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(app, 'node', f))
+    os.makedirs(os.path.join(app, 'deploy'), exist_ok=True)
+    shutil.copy2(os.path.join(ROOT, 'deploy', 'deepseek-chatbox.service'),
+                 os.path.join(app, 'deploy', 'deepseek-chatbox.service'))
+    with open(os.path.join(app, '使用说明.txt'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(LINUX_MANUAL.format(tar=os.path.basename(out), dir=NAME))
+
+    exe_bits = {'启动.sh', 'node/bin/node'}
+    with tarfile.open(out, 'w:gz', compresslevel=6, format=tarfile.PAX_FORMAT) as zf:
+        _tar_add(zf, app, NAME + '/', 0o755)
+        for dirpath, dirnames, filenames in os.walk(app):
+            dirnames.sort()
+            filenames.sort()
+            for d in dirnames:
+                full = os.path.join(dirpath, d)
+                rel = os.path.relpath(full, app).replace(os.sep, '/')
+                _tar_add(zf, full, f'{NAME}/{rel}/', 0o755)
+            for n in filenames:
+                full = os.path.join(dirpath, n)
+                rel = os.path.relpath(full, app).replace(os.sep, '/')
+                _tar_add(zf, full, f'{NAME}/{rel}', 0o755 if rel in exe_bits else 0o644)
+
+    print(OK, f'{os.path.basename(out)}  {os.path.getsize(out) / 1048576:.1f} MB')
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # 4. git
 # --------------------------------------------------------------------------- #
 def git_release(ver: str, title: str, message: str) -> str:
-    print('4. 提交 & 打 tag')
+    print('6. 提交 & 打 tag')
     tags = sh(['git', 'tag', '-l', f'v{ver}']).stdout.strip()
     if tags:
         print(f'✗ tag v{ver} 已存在，换一个版本号')
@@ -276,7 +458,40 @@ def git_release(ver: str, title: str, message: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# 5. Release
+# 5. 容器版（镜像构建 + docker save；daemon 不在就交给 CI）
+# --------------------------------------------------------------------------- #
+DOCKER_IMAGE = 'deepseekchatbox'
+DOCKER_PLATFORM = {'x64': 'linux/amd64'}
+
+
+def docker_ready() -> bool:
+    r = sh(['docker', 'version', '--format', '{{.Server.Version}}'], check=False)
+    return r.returncode == 0 and bool((r.stdout or '').strip())
+
+
+def build_docker(ver: str, arch: str = 'x64') -> str | None:
+    """构建镜像并导出成 {系统}-{架构}-容器版.tar.gz。加载：docker load -i 该文件。"""
+    print(f'5. 构建容器版（{arch}）')
+    if not docker_ready():
+        print(WARN, 'Docker daemon 没起来（Docker Desktop 未启动？），跳过容器版；CI 会补上')
+        return None
+    platform = DOCKER_PLATFORM.get(arch, DOCKER_PLATFORM['x64'])
+    tag = f'{DOCKER_IMAGE}:{ver}-{arch}'
+    sh(['docker', 'build', '--pull', '--platform', platform, '--load',
+        '-t', tag, '-t', f'{DOCKER_IMAGE}:latest', '.'])
+    out = TAR_DOCKER[arch]
+    with gzip.open(out, 'wb', compresslevel=6) as gz:
+        proc = subprocess.Popen(['docker', 'save', tag], cwd=ROOT, stdout=subprocess.PIPE)
+        assert proc.stdout is not None
+        shutil.copyfileobj(proc.stdout, gz)
+        if proc.wait() != 0:
+            raise SystemExit('✗ docker save 失败')
+    print(OK, f'{os.path.basename(out)}  {os.path.getsize(out) / 1048576:.1f} MB')
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# 6. Release
 # --------------------------------------------------------------------------- #
 def default_notes(ver: str) -> str:
     prev = sh(['git', 'describe', '--tags', '--abbrev=0', f'v{ver}^'], check=False).stdout.strip()
@@ -289,7 +504,7 @@ def default_notes(ver: str) -> str:
 
 
 def create_release(ver: str, title: str, notes_file: str | None, assets: list[str]) -> str:
-    print('5. 建 GitHub Release')
+    print('6. 建 GitHub Release')
     tag = f'v{ver}'
     if notes_file and os.path.exists(notes_file):
         path = os.path.abspath(notes_file)
@@ -324,8 +539,23 @@ def main() -> None:
     ap.add_argument('--message', default=None, help='git 提交信息，默认 chore(release): v{版本}')
     ap.add_argument('--test', action='store_true', help='标记为测试构建（同样带构建号，标题注明）')
     ap.add_argument('--no-build', action='store_true', help='跳过 exe 构建，直接用已有 exe 重打 zip')
+    ap.add_argument('--no-windows', action='store_true', help='不打 Windows 便携版 / 绿色版')
+    ap.add_argument('--linux', dest='linux', action='store_true', default=True,
+                    help='打 Linux 绿色版（默认开，x64）')
+    ap.add_argument('--no-linux', dest='linux', action='store_false', help='跳过 Linux 绿色版')
+    ap.add_argument('--linux-arch', default='x64', help='Linux 架构，默认 x64（目前只支持 x64）')
+    ap.add_argument('--docker', dest='docker', action='store_true', default=True,
+                    help='构建并导出容器版 tar.gz（默认开，daemon 不在就跳过）')
+    ap.add_argument('--docker-arch', default='x64', help='容器版架构，默认 x64（本机架构）')
+    ap.add_argument('--proxy', default=None, help='下载与 docker 走代理，例如 http://127.0.0.1:11999')
+    ap.add_argument('--no-docker', dest='docker', action='store_false', help='跳过容器版')
     ap.add_argument('--yes', action='store_true', help='跳过确认')
     a = ap.parse_args()
+
+    if a.proxy:
+        for k in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'):
+            os.environ[k] = a.proxy
+        print(f'  代理：{a.proxy}')
 
     ver = resolve_version(a.version)
 
@@ -345,12 +575,37 @@ def main() -> None:
             return
 
     bump(ver)
-    if a.no_build:
-        print('2. 跳过 exe 构建')
+
+    assets: list[str] = []
+    if a.no_windows:
+        print('2. 跳过 Windows 构建')
     else:
-        build_exe()
-    sync_green()
-    assets = [p for p in (ZIP_PORTABLE, ZIP_GREEN) if os.path.exists(p)]
+        if a.no_build:
+            print('2. 跳过 exe 构建')
+        else:
+            build_exe()
+        sync_green()
+        assets += [p for p in (ZIP_PORTABLE, ZIP_GREEN) if os.path.exists(p)]
+
+    if a.linux:
+        for arch in [x.strip() for x in a.linux_arch.split(',') if x.strip()]:
+            if arch not in TAR_GREEN:
+                print(WARN, f'不支持的架构 {arch}，跳过')
+                continue
+            assets.append(build_linux(ver, arch))
+    else:
+        print('4. 跳过 Linux 绿色版')
+
+    if a.docker:
+        dk = build_docker(ver, a.docker_arch)
+        if dk:
+            assets.append(dk)
+    else:
+        print('5. 跳过容器版')
+
+    if not assets:
+        print('✗ 一个产物都没有，别发版')
+        sys.exit(1)
     tag = git_release(ver, title, message)
     url = create_release(ver, title, a.notes, assets)
 
