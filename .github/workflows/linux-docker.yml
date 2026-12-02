@@ -1,0 +1,82 @@
+# 在 ubuntu 上产出 Linux 绿色版与容器版，挂到对应 Release 上。
+#
+# 为什么放 CI：Windows 本机没有 Linux 环境，容器 daemon 也可能没开；
+# ubuntu runner 上可以真的把镜像 build 起来、跑一次 healthcheck 再导出，
+# 比只做静态检查可靠。产物名与本地 release.py 完全同源（直接调用同一份函数）。
+name: Linux & Docker
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag，例如 v1.18.2；留空取最近一个 tag'
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-docker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  assets:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 解析版本
+        id: v
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF#refs/tags/}"; fi
+          if [ -z "$TAG" ] || [ "$TAG" = "main" ] || [ "$TAG" = "master" ]; then
+            TAG="$(git describe --tags --abbrev=0)"
+          fi
+          case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "版本：$TAG"
+
+      - name: 打 Linux 绿色版
+        run: python3 -c "import release; print(release.build_linux('${{ steps.v.outputs.ver }}', 'x64'))"
+
+      - name: 构建并导出容器版
+        run: python3 -c "import release; print(release.build_docker('${{ steps.v.outputs.ver }}', 'x64'))"
+
+      - name: 镜像冒烟（起容器 + 探活 + 看版本）
+        run: |
+          set -euo pipefail
+          IMG="deepseekchatbox:${{ steps.v.outputs.ver }}-x64"
+          docker run -d --name cb-smoke -p 17399:17321 "$IMG"
+          code=000
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:17399/api/health || true)
+            [ "$code" = "200" ] && break
+            sleep 2
+          done
+          echo "--- 容器日志 ---"
+          docker logs cb-smoke | tail -20
+          echo "--- /api/health -> $code ---"
+          curl -s http://127.0.0.1:17399/api/version; echo
+          docker rm -f cb-smoke >/dev/null
+          test "$code" = "200"
+
+      - name: 上传到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "${{ steps.v.outputs.tag }}" \
+            DeepSeekChatBox-Linux-x64-*.tar.gz --clobber
+          gh release view "${{ steps.v.outputs.tag }}" --json assets \
+            -q '.assets[] | "\(.name) \(.size)"'
+
+      - name: 失败时留存日志
+        if: failure()
+        run: docker logs cb-smoke 2>&1 | tail -50 || true

@@ -1,7 +1,7 @@
 services:
   chatbox:
     build: .
-    image: deepseek-chatbox:local
+    image: deepseekchatbox:latest
     container_name: deepseek-chatbox
     restart: unless-stopped
     ports:
@@ -9,8 +9,9 @@ services:
       - "17321:17321"
     volumes:
       - ./data:/data
-      # 想改端口/日志级别/功能开关，就把下面这行和 config.json 打开
-      - ./config.json:/app/config.json:ro
+      # 要改端口 / 日志级别 / 功能开关：先 touch config.json 再放开下面这行
+      # （宿主机没有这个文件时 docker 会建一个同名目录，程序只能退回内置默认）
+      # - ./config.json:/app/config.json:ro
     environment:
       # 也可以进设置页填；这里给的是可选的环境变量
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}

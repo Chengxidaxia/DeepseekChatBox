@@ -98,7 +98,7 @@ jobs:
           "SHORT=$short" >> $env:GITHUB_ENV
 
           # 便携版：exe + 使用说明（若有）
-          Compress-Archive -Path portable/dist/* -DestinationPath DeepSeekChatBox-portable.zip -Force
+          Compress-Archive -Path portable/dist/* -DestinationPath DeepSeekChatBox-Windows-x64-便携版.zip -Force
 
           # 绿色版：源码 + 当前 node.exe
           $green = "green/DeepSeekChatBox"
@@ -107,7 +107,7 @@ jobs:
           Copy-Item -Force server.mjs, package.json, README.md, 启动.bat -Destination $green
           $nodeExe = node -p "process.execPath"
           Copy-Item -Force $nodeExe "$green/node.exe"
-          Compress-Archive -Path $green -DestinationPath DeepSeekChatBox-green.zip -Force
+          Compress-Archive -Path $green -DestinationPath DeepSeekChatBox-Windows-x64-绿色版.zip -Force
 
           Get-ChildItem *.zip | ForEach-Object {
             "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB)
@@ -119,8 +119,8 @@ jobs:
         with:
           name: DeepSeekChatBox-nightly-${{ steps.ver.outputs.nightly }}
           path: |
-            DeepSeekChatBox-portable.zip
-            DeepSeekChatBox-green.zip
+            DeepSeekChatBox-Windows-x64-便携版.zip
+            DeepSeekChatBox-Windows-x64-绿色版.zip
           retention-days: 90
           if-no-files-found: error
 
@@ -153,7 +153,7 @@ jobs:
           # 记录本次构建的提交与版本，供下次比对
           @{ sha = $env:GITHUB_SHA; at = "$stamp UTC"; run = $env:GITHUB_RUN_NUMBER; nightly = "${{ steps.ver.outputs.nightly }}" } |
             ConvertTo-Json -Compress | Set-Content nightly-meta.json -Encoding utf8
-          gh release upload nightly DeepSeekChatBox-portable.zip DeepSeekChatBox-green.zip nightly-meta.json --clobber
+          gh release upload nightly DeepSeekChatBox-Windows-x64-便携版.zip DeepSeekChatBox-Windows-x64-绿色版.zip nightly-meta.json --clobber
 
       - name: Skipped summary
         if: steps.changed.outputs.skip == 'true'

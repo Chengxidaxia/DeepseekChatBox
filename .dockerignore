@@ -6,4 +6,8 @@ portable/build
 .git
 .github
 *.zip
+*.tar.gz
+docs
+deploy
+README.md.bak
 DeepSeekChatBox.exe
