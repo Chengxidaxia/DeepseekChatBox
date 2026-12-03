@@ -682,9 +682,9 @@ deepseek-chatbox/
 │  └─ builtin-tools.md     44 个内置工具清单
 ├─ data/                   运行时生成：设置 / 对话 / 附件 / 备份
 ├─ package.json
-├─ Dockerfile / docker-compose.yml / .dockerignore  Linux 与容器部署，见 §3.3
+├─ Dockerfile / docker-compose.yml / .dockerignore  Linux 与容器部署，见 §3.3 / §3.4
 ├─ config.json             服务端配置（端口 / 数据目录 / 日志 / 功能开关与上限）
-├─ .github/workflows/nightly.yml  每夜构建（artifact + nightly prerelease），见 §3.4
+├─ .github/workflows/nightly.yml  每夜构建（artifact + nightly prerelease），见 §3.5
 ├─ scripts/check.mjs       一键自检（语法 / 元数据 / 起服务实测 / 仓库状态），见 §3.2
 ├─ scripts/gen-docs.mjs    生成 CPL 文档（docs/ 与 GitHub Wiki 同源）
 ├─ 启动.bat                纯 ASCII + CRLF（chcp 65001 让程序中文日志正常显示），双击即用（源码版）
@@ -793,26 +793,44 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 - 服务端自检用的临时 `--data-dir`，不会动到 `data/` 里的真实会话与 Key。
 
 
-### 3.3 Docker / Linux
+### 3.3 Linux 绿色版
 
-非 Windows 平台直接用 Node 跑即可（`node server.mjs`），`cmd` 工具会自动改用 `sh -c`。
-镜像里不需要额外依赖：
+Release 的 `DeepSeekChatBox-Linux-x64-绿色版.tar.gz` 自带 Node 22 运行时，解压即用，不用装任何依赖：
 
 ```bash
-docker build -t deepseek-chatbox .
-docker run -d --name chatbox -p 17321:17321 \
-  -v "$PWD/data:/data" -v "$PWD/config.json:/app/config.json:ro" \
-  deepseek-chatbox
+tar -xzf DeepSeekChatBox-Linux-x64-绿色版.tar.gz
+cd DeepSeekChatBox
+./启动.sh                   # 只给本机用：./启动.sh --local-only
+```
+
+- 启动脚本优先用包内 `node/bin/node`，其次系统 PATH 里的 node（要求 18+），都没有才报错。
+- 后台常驻用包内 `deploy/deepseek-chatbox.service`：改掉路径、建个低权限用户、`systemctl enable --now deepseek-chatbox`。
+- API Key 用 **AES-256-GCM** 保存（密钥 `data/.key`，权限 600），不再依赖 `powershell.exe`。
+  从 Windows 整份搬 `data/` 过来时，`dpapi:` 密文在 Linux 上解不开，设置页会提示重填一次 Key；反向（Linux → Windows）同理。
+- `--https` 会调用 `openssl` 现场签自签证书到 `data/tls/`（Alpine 需 `apk add openssl`）。
+- 自己出包：`python release.py <版本> --no-windows --no-docker` 只打 Linux 包；
+  node 运行时首次会下载并缓存到 `.build/node-cache/`（带 sha256 校验），之后复用。
+- 只有 x64。要别的架构再说，不提前铺。
+
+### 3.4 容器版
+
+镜像不含构建期垃圾，以非 root 的 `node` 用户跑，数据挂 `/data`：
+
+```bash
+docker load -i DeepSeekChatBox-Linux-x64-容器版.tar.gz   # 或者 docker build -t deepseek-chatbox .
+docker run -d --name chatbox -p 17321:17321 -v "$PWD/data:/data" deepseek-chatbox
 # 或者
 DEEPSEEK_API_KEY=sk-... docker compose up -d
 ```
 
 - 数据在挂出来的 `data/`（容器内 `/data`），删容器不丢。
 - 首次启动的口令在 `data/lan.json`，也在容器日志里；纯内网可以给 CMD 加 `--local-only` 关掉。
-- 端口、日志级别、功能开关都在 `config.json`（挂成只读，容器内改不了）。
-- 镜像以 `node` 非 root 用户运行，`/data` 已 chown。
+- 端口、日志级别、功能开关都在 `config.json`（挂进去就生效，命令行参数优先级更高）。
+- 生产环境建议前面挂反向代理做 HTTPS，容器内的自签证书浏览器不认。
+- 导出镜像走 `docker save | gzip`（`release.py --docker`）；本机没开 Docker daemon 时自动跳过，
+  由 CI 的 `Linux & Docker` workflow 在 ubuntu 上构建、跑一次 healthcheck 再上传。
 
-### 3.4 每夜构建
+### 3.5 每夜构建
 
 `.github/workflows/nightly.yml` 每天 UTC 19:00（北京 03:00）在 `windows-latest` 上构建，也可手动 `workflow_dispatch`：
 
@@ -974,4 +992,19 @@ DEEPSEEK_API_KEY=sk-... docker compose up -d
 - 区间端点同样支持段式：`demo@[1.16.0,1.17.0]:bar`、`demo@(1.16.3,):bar`
 
 插件**至少要有 `version`**（`MAJOR.MINOR.PATCH`）；`uniqueVersion` 可以省略，缺省时由 `version` 自动派生。
+
+### 产物命名规则（2026-12-02 起）
+
+Release 资产统一为 **`名称-系统-架构-版.后缀`**：
+
+| 产物 | 文件名 |
+|---|---|
+| Windows 便携版 | `DeepSeekChatBox-Windows-x64-便携版.zip` |
+| Windows 绿色版 | `DeepSeekChatBox-Windows-x64-绿色版.zip` |
+| Linux 绿色版 | `DeepSeekChatBox-Linux-x64-绿色版.tar.gz` |
+| 容器版 | `DeepSeekChatBox-Linux-x64-容器版.tar.gz` |
+
+- **不带版本号**：「版」这一格是版别（便携版 / 绿色版 / 容器版），版本只出现在 tag 与 Release 标题里。
+- 系统、架构用 ASCII，避免解压工具在中文环境下乱码；架构目前只有 x64。
+- 命名集中在 `release.py` 的 `asset()`，nightly 与 CI 都调它，别在别处硬编码文件名。
 只写了 `uniqueVersion` 的老插件仍可安装，但这种插件只能用纯数字条件，段式条件会明确报「未标注语义版本号」。

@@ -1,0 +1,30 @@
+[Unit]
+Description=DeepSeek ChatBox
+Documentation=https://github.com/Chengxidaxia/DeepseekChatBox
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 改成实际解压路径
+WorkingDirectory=/opt/DeepSeekChatBox
+# 服务里不需要弹浏览器
+ExecStart=/opt/DeepSeekChatBox/启动.sh --no-open
+# 只用本机访问就把上面一行换成：ExecStart=/opt/DeepSeekChatBox/启动.sh --no-open --local-only
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+Environment=NODE_ENV=production
+
+# 专用低权限账户（先建：sudo useradd -r -s /sbin/nologin chatbox && sudo chown -R chatbox: /opt/DeepSeekChatBox/data）
+User=chatbox
+Group=chatbox
+
+# 基础加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/DeepSeekChatBox/data
+
+[Install]
+WantedBy=multi-user.target
