@@ -49,23 +49,27 @@ jobs:
       - name: 构建并导出容器版
         run: python3 -c "import release; print(release.build_docker('${{ steps.v.outputs.ver }}', 'x64'))"
 
-      - name: 镜像冒烟（起容器 + 探活 + 看版本）
+      - name: 镜像冒烟（起容器 + 探活 + 口令拦截）
         run: |
           set -euo pipefail
           IMG="deepseekchatbox:${{ steps.v.outputs.ver }}-x64"
           docker run -d --name cb-smoke -p 17399:17321 "$IMG"
           code=000
           for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:17399/api/health || true)
-            [ "$code" = "200" ] && break
+            code=$(docker exec cb-smoke wget -qO- -T 3 http://127.0.0.1:17321/api/health 2>/dev/null | head -c 20 | grep -c '"ok"' || true)
+            [ "$code" = "1" ] && break
             sleep 2
           done
           echo "--- 容器日志 ---"
           docker logs cb-smoke | tail -20
-          echo "--- /api/health -> $code ---"
-          curl -s http://127.0.0.1:17399/api/version; echo
+          echo "--- 容器内 /api/health ---"
+          docker exec cb-smoke wget -qO- http://127.0.0.1:17321/api/health; echo
+          # 外网进来必须被口令网关拦住（返回登录页），不能裸奔
+          echo "--- 从容器外访问（应被口令拦住）---"
+          curl -s http://127.0.0.1:17399/api/health | head -c 200; echo
+          curl -s http://127.0.0.1:17399/api/health | grep -q '口令' 
           docker rm -f cb-smoke >/dev/null
-          test "$code" = "200"
+          test "$code" = "1"
 
       - name: 上传到 Release
         env:
@@ -73,7 +77,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "${{ steps.v.outputs.tag }}" \
-            DeepSeekChatBox-Linux-x64-*.tar.gz --clobber
+            DeepSeekChatBox-Linux-x64-green.tar.gz \
+            DeepSeekChatBox-Linux-x64-docker.tar.gz --clobber
           gh release view "${{ steps.v.outputs.tag }}" --json assets \
             -q '.assets[] | "\(.name) \(.size)"'
 

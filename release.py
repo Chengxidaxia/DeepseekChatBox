@@ -41,8 +41,9 @@ GREEN_MANUAL = os.path.join(GREEN, '使用说明.txt')
 
 # ---------------------------------------------------------------------------
 # 产物命名：名称-系统-架构-版.后缀
-# 「版」是版别（便携版 / 绿色版 / 容器版），**不是版本号**；版本号只出现在
-# tag、Release 标题和程序内部。系统与架构用 ASCII，避免解压工具乱码。
+# 「版」是版别（portable / green / docker），**不是版本号**；版本号只出现在
+# tag、Release 标题和程序内部。三格全用 ASCII —— 中文名会被 gh CLI 在 Windows
+# 上吞掉（变成 DeepSeekChatBox-Windows-x64-.zip，两个包还会互相覆盖）。
 # ---------------------------------------------------------------------------
 NAME = 'DeepSeekChatBox'
 
@@ -51,11 +52,11 @@ def asset(system: str, arch: str, edition: str, ext: str) -> str:
     return os.path.join(ROOT, f'{NAME}-{system}-{arch}-{edition}{ext}')
 
 
-ZIP_PORTABLE = asset('Windows', 'x64', '便携版', '.zip')
-ZIP_GREEN = asset('Windows', 'x64', '绿色版', '.zip')
+ZIP_PORTABLE = asset('Windows', 'x64', 'portable', '.zip')
+ZIP_GREEN = asset('Windows', 'x64', 'green', '.zip')
 # 架构目前只出 x64；加别的架构是明确指令才做
-TAR_GREEN = {'x64': asset('Linux', 'x64', '绿色版', '.tar.gz')}
-TAR_DOCKER = {'x64': asset('Linux', 'x64', '容器版', '.tar.gz')}
+TAR_GREEN = {'x64': asset('Linux', 'x64', 'green', '.tar.gz')}
+TAR_DOCKER = {'x64': asset('Linux', 'x64', 'docker', '.tar.gz')}
 
 OK = '  ✓'
 WARN = '  !'

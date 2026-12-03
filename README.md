@@ -795,10 +795,10 @@ node scripts/check.mjs --keep --port 17600   # 保留临时数据目录 / 指定
 
 ### 3.3 Linux 绿色版
 
-Release 的 `DeepSeekChatBox-Linux-x64-绿色版.tar.gz` 自带 Node 22 运行时，解压即用，不用装任何依赖：
+Release 的 `DeepSeekChatBox-Linux-x64-green.tar.gz` 自带 Node 22 运行时，解压即用，不用装任何依赖：
 
 ```bash
-tar -xzf DeepSeekChatBox-Linux-x64-绿色版.tar.gz
+tar -xzf DeepSeekChatBox-Linux-x64-green.tar.gz
 cd DeepSeekChatBox
 ./启动.sh                   # 只给本机用：./启动.sh --local-only
 ```
@@ -817,7 +817,7 @@ cd DeepSeekChatBox
 镜像不含构建期垃圾，以非 root 的 `node` 用户跑，数据挂 `/data`：
 
 ```bash
-docker load -i DeepSeekChatBox-Linux-x64-容器版.tar.gz   # 或者 docker build -t deepseek-chatbox .
+docker load -i DeepSeekChatBox-Linux-x64-docker.tar.gz   # 或者 docker build -t deepseek-chatbox .
 docker run -d --name chatbox -p 17321:17321 -v "$PWD/data:/data" deepseek-chatbox
 # 或者
 DEEPSEEK_API_KEY=sk-... docker compose up -d
@@ -999,12 +999,13 @@ Release 资产统一为 **`名称-系统-架构-版.后缀`**：
 
 | 产物 | 文件名 |
 |---|---|
-| Windows 便携版 | `DeepSeekChatBox-Windows-x64-便携版.zip` |
-| Windows 绿色版 | `DeepSeekChatBox-Windows-x64-绿色版.zip` |
-| Linux 绿色版 | `DeepSeekChatBox-Linux-x64-绿色版.tar.gz` |
-| 容器版 | `DeepSeekChatBox-Linux-x64-容器版.tar.gz` |
+| Windows 便携版 | `DeepSeekChatBox-Windows-x64-portable.zip` |
+| Windows 绿色版 | `DeepSeekChatBox-Windows-x64-green.zip` |
+| Linux 绿色版 | `DeepSeekChatBox-Linux-x64-green.tar.gz` |
+| 容器版 | `DeepSeekChatBox-Linux-x64-docker.tar.gz` |
 
-- **不带版本号**：「版」这一格是版别（便携版 / 绿色版 / 容器版），版本只出现在 tag 与 Release 标题里。
-- 系统、架构用 ASCII，避免解压工具在中文环境下乱码；架构目前只有 x64。
+- **不带版本号**：「版」这一格是版别（portable / green / docker），版本只出现在 tag 与 Release 标题里。
+- 三格全用 ASCII：中文文件名会被 `gh` CLI 在 Windows 上吞掉（变成 `DeepSeekChatBox-Windows-x64-.zip`，两个包还会互相覆盖）。
+- 架构目前只有 x64，要别的架构得明确说。
 - 命名集中在 `release.py` 的 `asset()`，nightly 与 CI 都调它，别在别处硬编码文件名。
 只写了 `uniqueVersion` 的老插件仍可安装，但这种插件只能用纯数字条件，段式条件会明确报「未标注语义版本号」。
