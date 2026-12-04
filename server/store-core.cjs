@@ -138,7 +138,7 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
       try {
         apiKeyPlain = secret.decrypt(String(enc));
       } catch (e) {
-        log('[store] API Key 解密失败（换过账户/机器？），请在设置里重新填写：' + e.message);
+        log('[store] API Key 解密失败，请在设置里重新填写：' + e.message);
         apiKeyPlain = '';
       }
       return;

@@ -22,22 +22,35 @@ const AES_PREFIX = 'aes:';
 const KEY_FILE = '.key';
 const AAD = Buffer.from('deepseek-chatbox/api-key/v1', 'utf8');
 
-let _dpapiOk = null;
+let _dpapiOk = null;        // true = 确认可用（此后直接复用）；false/null = 未确认，过一会儿可重试
+let _lastProbeAt = 0;       // 上次探测时间：只用来避免频繁起外部进程，不用来否决解密
+const PROBE_RETRY_MS = 60 * 1000;
 
 /* 强制指定加密方式，排查问题用：CHATBOX_SECRET=dpapi|aes */
 const FORCED = String(process.env.CHATBOX_SECRET || '').toLowerCase();
 
-function dpapiSupported() {
+/**
+ * 探测本机能不能用 DPAPI（要靠外部 PS 进程起 .NET 的 ProtectedData）。
+ *
+ * 注意：**探测失败不等于解不开**。这台机器冷启动一次要 2~3 秒，机器一忙就可能撞超时；
+ * 早先版本把这次失败缓存成 false 并沿用到进程结束，结果整个会话都认为「DPAPI 不可用」，
+ * 把好好的密文当成解不开 —— 2026-12-04 那次 API Key 失效就是这么来的。
+ * 现在：只缓存成功；失败记个时间戳，一分钟后再试；解密路径根本不等这个探测。
+ */
+function dpapiSupported({ force = false } = {}) {
   if (FORCED === 'aes') return false;
   if (process.platform !== 'win32') return false;
-  if (_dpapiOk !== null) return _dpapiOk;
+  if (_dpapiOk === true) return true;
+  const now = Date.now();
+  if (!force && _lastProbeAt && now - _lastProbeAt < PROBE_RETRY_MS) return false;
+  _lastProbeAt = now;
   try {
     const r = spawnSync('powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '$PSVersionTable.PSVersion.Major'],
-      { encoding: 'utf8', timeout: 10000, windowsHide: true });
+      { encoding: 'utf8', timeout: 20000, windowsHide: true });
     _dpapiOk = r.status === 0 && /^\d+/.test(String(r.stdout || '').trim());
   } catch { _dpapiOk = false; }
-  return _dpapiOk;
+  return _dpapiOk === true;
 }
 
 function dpapiTransform(mode, b64) {
@@ -107,13 +120,14 @@ function createSecretBox({ dataDir, log = () => {} }) {
     /** 是否还能解开某段已存密文（跨平台搬移时用来决定要不要让用户重填） */
     canDecrypt(stored) {
       const s = String(stored || '');
-      if (s.startsWith(DPAPI_PREFIX)) return dpapiSupported();
+      // 「能不能尝试解」而不是「探测结论」：探测会误判，真正的判据是解一次
+      if (s.startsWith(DPAPI_PREFIX)) return FORCED !== 'aes' && process.platform === 'win32';
       if (s.startsWith(AES_PREFIX)) return true;
       return false;
     },
 
     encrypt(text) {
-      if (dpapiSupported()) {
+      if (dpapiSupported({ force: true })) {
         return DPAPI_PREFIX + dpapiTransform('protect', Buffer.from(text, 'utf8').toString('base64'));
       }
       return aesEncrypt(text);
@@ -122,8 +136,19 @@ function createSecretBox({ dataDir, log = () => {} }) {
     decrypt(stored) {
       const s = String(stored || '');
       if (s.startsWith(DPAPI_PREFIX)) {
-        if (!dpapiSupported()) throw new Error('这是 Windows DPAPI 密文，本机解不开（换机器/换账户了），请重新填写 API Key');
-        return Buffer.from(dpapiTransform('unprotect', s.slice(DPAPI_PREFIX.length)), 'base64').toString('utf8');
+        if (FORCED === 'aes') throw new Error('当前强制 AES 模式（CHATBOX_SECRET=aes），解不开 Windows DPAPI 密文');
+        if (process.platform !== 'win32') throw new Error('这是 Windows DPAPI 密文，当前不是 Windows（换机器了），请重新填写 API Key');
+        // 不先问探测结果：直接解，解开就说明本机可用（顺带把探测标记置为可用）
+        try {
+          const out = Buffer.from(dpapiTransform('unprotect', s.slice(DPAPI_PREFIX.length)), 'base64').toString('utf8');
+          _dpapiOk = true;
+          return out;
+        } catch (e) {
+          const why = dpapiSupported({ force: true })
+            ? '本机 DPAPI 拒绝解这段密文（多半换了 Windows 账户 / 机器）'
+            : '本机调不到 DPAPI（powershell 不可用或超时）';
+          throw new Error(why + '，请重新填写 API Key（' + String(e.message || e).slice(0, 120) + '）');
+        }
       }
       if (s.startsWith(AES_PREFIX)) return aesDecrypt(s);
       throw new Error('未知的密文前缀');
