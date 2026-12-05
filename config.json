@@ -16,9 +16,9 @@
     "thinking": true
   },
   "limits": {
-    "allowCmd": null,
-    "allowEval": null,
-    "allowSubAgent": null,
+    "allowCmd": true,
+    "allowEval": true,
+    "allowSubAgent": true,
     "maxToolRounds": null,
     "toolTopK": null,
     "contextLimit": null,
