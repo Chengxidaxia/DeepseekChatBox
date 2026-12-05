@@ -21,7 +21,6 @@ import { isCplRoute, mountCplStandalone } from './cpl-page.js';
 import { openScopeSettings } from './scope.js';
 import { appPrompt, appConfirm } from './dialog.js';
 import { normalizeConv, visibleMessages, chainTail, messageVersions, appendBranch, selectVersion, cutAfter } from './branches.js';
-import { WHALE_PATHS } from './brand.js';
 import { loadPluginUi, panelNodes } from './plugin-ui.js';
 import { convFromEditRoute, renderContextEditor } from './context-edit.js';
 
@@ -765,7 +764,8 @@ function welcomeView() {
     if (extra.length) wrap.append(...extra);
   });
   const title = h('div', { class: 'welcome-title' }, [
-    h('svg', { class: 'whale', viewBox: '0 0 27 23', html: WHALE_PATHS }),
+    // 图形位保留原来的 27x23 占位，内容已置空（不放任何厂商图形）
+    h('svg', { class: 'whale', viewBox: '0 0 27 23', html: '' }),
     h('span', { text: state.currentId ? t('welcome') : t('welcomeBack') }),
   ]);
   wrap.append(title);

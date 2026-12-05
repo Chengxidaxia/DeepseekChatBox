@@ -92,6 +92,7 @@ a:hover { text-decoration: underline; }
   padding: 15px 0 10px 4px;
 }
 
+/* 侧栏品牌区：保留原 143x23 尺寸，内部图形已置空 */
 .brand {
   display: block;
   width: 143px;
@@ -563,6 +564,7 @@ body[data-theme='dark'] .topbar-badge.warn { background: #27241f; }
   color: var(--label-primary);
   margin-bottom: 21px;
 }
+/* 欢迎页标题：图形位保留 27x23 占位，内容已置空 */
 .welcome-title .whale { color: var(--brand-primary); width: 27px; height: 23px; flex: none; }
 .welcome-sub {
   font-size: 12px;
