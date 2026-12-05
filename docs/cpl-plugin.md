@@ -23,7 +23,7 @@ myplug/
 | 写法 | 需要的文件 | 能做什么 |
 | --- | --- | --- |
 | json | `data.json` + `contents/*.json` | 在 hook 上做声明式的改写 / 调 API，不写代码 |
-| js | `data.json` + `scripts/*.js` | 完整能力：注册工具、hook、API、UI，调用全部 203 个接口 |
+| js | `data.json` + `scripts/*.js` | 完整能力：注册工具、hook、API、UI，调用全部 207 个接口 |
 | py | `data.json` + `scripts/*.py` | 同 js（`import cdcp` 后拥有同一套接口），适合已有 Python 脚本 |
 | 混合 | 三者可同时存在 | json 方法与 js / py 脚本一起加载，注册表合并 |
 
@@ -63,6 +63,8 @@ myplug/
 | `requires` | 否 | 硬依赖：没装 / 版本不满足 / 被禁用 → 本插件不加载，并沿依赖链传递阻塞 |
 | `loadAfter` / `loadBefore` | 否 | 软顺序偏好，对方不存在就忽略 |
 | `conflicts` | 否 | 声明冲突的插件名，同时启用会报冲突 |
+| `traits` | 否 | 安装期把别的插件声明的权限 / 依赖 / 默认配置抄过来，见「9. traits」 |
+| `mixins` | 否 | 给别人的工具插桩（对象数组），见「10. mixin」；字符串数组按旧写法当 `traits` 处理 |
 | `config` | 否 | 配置项 schema，`api.config.get/set` 的默认值来源 |
 
 `uniqueVersion` 的算法（**不要手算**，让程序生成）：`MAJOR` 1 位 + `MINOR` 3 位 + `PATCH` 2 位，逐段补零拼接：
@@ -303,7 +305,7 @@ cdcp.run()
 - 日志：详情页右侧「日志」，`api.log.*` / `cdcp.log.*` 直接写在这里。
 - 自检：`node scripts/check.mjs`，会校验接口目录与实现是否一致、内置插件数量等。
 
-## 9. mixin：复用别的插件的声明
+## 9. traits：复用别的插件的声明
 
 `data.json` 加一个数组，把别的插件声明的权限 / 依赖 / 默认配置并进来：
 
@@ -311,7 +313,7 @@ cdcp.run()
 {
   "id": "myplug",
   "version": "1.0.0",
-  "mixins": ["shared-base", "net-kit@>=1.2.0"]
+  "traits": ["shared-base", "net-kit@>=1.2.0"]
 }
 ```
 
@@ -320,24 +322,92 @@ cdcp.run()
 | 字段 | 合并方式 |
 |---|---|
 | `permissions` | 并集（本插件自己也声明的会一起保留） |
-| `requires` | 并集，自动带上 mixin 本身 |
-| `loadAfter` / `loadBefore` | 并集，并补上 mixin 的命名空间保证顺序 |
-| `config` | 先 mixin、后自身，同名键由自身覆盖 |
+| `requires` | 并集（不会自动把提供方加进去） |
+| `loadAfter` / `loadBefore` | 并集；`loadAfter` 还会补上提供方的命名空间保证顺序 |
+| `config` | 先 traits、后自身，同名键由自身覆盖（浅合并，嵌套对象整体替换） |
 
 约束：
 
-- mixin 必须是**已安装且启用**的插件；缺失会直接拒绝加载并说明是哪个没装。
-- 支持某插件被多级 mixin，沿链递归合并；出现环（A mixin B、B mixin A）会报「循环或重复」。
+- traits 的提供方必须是**已安装**的插件；没装会直接拒绝加载并说明是哪个没装。
+- 支持多级 traits，沿链递归合并；出现环（A traits B、B traits A）会报「循环或重复」。
 - 版本条件写法与 `requires` 完全一致（`@>=1.2.0` 比 `version`，`@>=101200` 比 `uniqueVersion`）。
-- 合并结果在插件页可见：`mixins`（声明）与 `mixinsApplied`（实际合并到的插件列表）。
+- 合并发生在**安装 / 启动**时，运行期不重算：提供方后来升级或禁用，不会回溯到已经装好的插件。
+- 插件页「继承（traits）」一行能看到声明与实际并入的插件列表。
 
-> mixin 合并的是**声明面**。要在运行时复用函数，请把能力注册成插件 API，用 `cdcp.apis` 互相调用。
+> traits 合并的是**声明面**。要在运行时复用函数，请把能力注册成插件 API，用 `cdcp.apis` 互相调用；
+> 要改别人的工具行为，用下一节的 mixin。
 
-## 10. 往界面里加东西（v1.18.0）
+> v1.18.4 之前这个字段叫 `mixins`。旧包里写 `"mixins": ["base"]`（字符串数组）仍按 traits 处理，不会失效；
+> 只有对象数组才是新 mixin。
+
+## 10. mixin：给别人的工具插桩（v1.18.4）
+
+traits 是安装期抄声明，mixin 是**运行期改行为**：往某个工具的调用链里插一段自己的代码，可以改参数、改返回值、短路、甚至完全接管。
+对应 Forge 的 `@Inject` / `@Overwrite`、Fabric 的 `wrapOperation`。
+
+### 10.1 五种注入点
+
+| `at` | 时机 | 处理器能做什么 |
+|---|---|---|
+| `head` | 调目标工具前 | 改 `ctx.args`；返回 `{ cancel: true, result }` 直接短路 |
+| `args` | 调目标工具前 | 返回 `{ args }` 或直接返回新参数对象，整体替换参数 |
+| `return` | 目标返回后 | 拿到 `ctx.result`，返回新结果（`undefined` 表示不改） |
+| `around` | 完全包裹 | 自己调 `ctx.proceed(args?)`，可调多次、可改结果 |
+| `replace` | 完全替代 | 不调核心，直接返回结果（除非自己调 `proceed`） |
+
+### 10.2 注册（js / ts 脚本）
+
+```js
+cdcp.mixins.register({
+  id: 'trim-web',
+  target: 'cdcptools:web_search',   // 也支持 'ns@>=1.2.0:id'
+  at: 'return',
+  priority: 0,                      // 大的在外层，默认 0
+  order: 0,                         // 同 priority 时的次级顺序
+  timeout: 5000,                    // 毫秒，默认 15000
+  handler: async (ctx) => {
+    // ctx: { at, target, args, meta, result?, proceed? }
+    if (ctx.result && ctx.result.text) ctx.result.text = ctx.result.text.slice(0, 2000);
+    return ctx.result;
+  },
+});
+```
+
+需要 `tools` 权限。`cdcp.mixins.list()` 看自己挂了哪些，`unregister(id?, target?)` 摘掉。
+
+### 10.3 JSON 插件也能插桩
+
+`data.json` 里写对象数组，`handler` 指向本插件注册的 API：
+
+```json
+{
+  "id": "myplug",
+  "version": "1.0.0",
+  "permissions": ["tools"],
+  "mixins": [
+    { "target": "cdcptools:web_search", "at": "head", "handler": "onSearch" }
+  ]
+}
+```
+
+```js
+cdcp.apis.register({ id: 'onSearch', fn: async (ctx) => { ctx.args.count = 3; } });
+```
+
+### 10.4 顺序与容错
+
+- 顺序：`priority` 大的在外层，同 `priority` 按 `order`，再按注册序；洋葱模型，外层先跑、内层后跑。
+- 任何一层抛错只跳过它自己（并计入熔断，连续失败会临时停用），目标工具照常执行。
+- 插件被禁用 / 卸载 / 重载时，它挂的插桩一起摘掉。
+- `head` 的 `cancel` 直接结束整条链（内层的 `return` 不会再跑）。
+
+> mixin 只作用于**工具调用**。要改上下文请用 `cdcp.hooks`；要换工具实现本身，还是覆盖注册更直接。
+
+## 11. 往界面里加东西（v1.18.0）
 
 两种做法，都需要 `ui` 权限。宿主负责渲染，插件只管声明。
 
-### 10.1 片段：`ui.addPanel`
+### 11.1 片段：`ui.addPanel`
 
 ```js
 cdcp.ui.addPanel({
@@ -357,7 +427,7 @@ cdcp.ui.addPanel({
 
 `html` 与 `css` 各上限 20000 字符；`css` 每插件每 id 只注入一次。
 
-### 10.2 控件：`ui.addSettingItem`
+### 11.2 控件：`ui.addSettingItem`
 
 ```js
 cdcp.ui.addSettingItem({

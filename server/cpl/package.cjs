@@ -122,8 +122,16 @@ function parsePackage(fileMap, opt = {}) {
     loadBefore: asArray(raw.loadBefore || raw.load_before).map(String),
     conflicts: asArray(raw.conflicts).map(String),
     permissions: asArray(raw.permissions).map(String),
-    /* mixin：把别的插件声明的权限 / 依赖 / 默认配置并进来（v1.18.0） */
-    mixins: asArray(raw.mixins).map(String),
+    /* traits：把别的插件声明的权限 / 依赖 / 默认配置并进来（v1.18.0 起，v1.18.4 前这个字段叫 mixins）。
+     * 旧包仍写 mixins: ["base"] 的，字符串元素按 traits 收下，不炸；对象元素才是新 mixin。 */
+    traits: [...new Set([
+      ...asArray(raw.traits).map(String),
+      ...asArray(raw.mixins).filter((x) => typeof x === 'string').map(String),
+    ])],
+    /* mixins：向工具调用插桩（v1.18.4），元素是对象，见 docs/cpl-plugin.md §10 */
+    mixins: asArray(raw.mixins)
+      .filter((x) => x && typeof x === 'object' && !Array.isArray(x))
+      .map((x) => ({ ...x })),
     minCplVersion: String(raw.minCplVersion || raw.min_cpl_version || '').trim(),
     enabledByDefault: raw.enabledByDefault !== false,
     config: raw.config && typeof raw.config === 'object' ? raw.config : null,
@@ -131,8 +139,17 @@ function parsePackage(fileMap, opt = {}) {
   };
 
   for (const p of meta.permissions) if (!PERMISSIONS.has(p)) fail(`未知权限：${p}（可用：${[...PERMISSIONS].join(', ')}）`);
-  for (const ref of [...meta.requires, ...meta.loadAfter, ...meta.loadBefore, ...meta.conflicts, ...meta.mixins]) {
+  for (const ref of [...meta.requires, ...meta.loadAfter, ...meta.loadBefore, ...meta.conflicts, ...meta.traits]) {
     if (!tryParseRef(ref, { selfNs: ns })) fail(`依赖/顺序字段里的 ID 无法解析：${ref}`);
+  }
+  /* mixin 的 target 也是插件 ID 语法，先做语法校验；解析到具体工具要等注册表起来 */
+  for (const [i, mx] of meta.mixins.entries()) {
+    if (!mx.target) fail(`mixins[${i}] 缺少 target`);
+    if (!tryParseRef(String(mx.target), { selfNs: ns })) fail(`mixins[${i}] 的 target 无法解析：${mx.target}`);
+    if (mx.at !== undefined && !['head', 'args', 'return', 'around', 'replace'].includes(String(mx.at))) {
+      fail(`mixins[${i}] 的 at 非法：${mx.at}（可用 head / args / return / around / replace）`);
+    }
+    if (mx.handler !== undefined && typeof mx.handler !== 'string') fail(`mixins[${i}] 的 handler 必须是字符串（API 方法名）`);
   }
 
   /* ------------------------------ 方法定义 ------------------------------ */

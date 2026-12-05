@@ -1,6 +1,6 @@
 # CPL 接口文档
 
-> DeepSeek ChatBox v1.18.3（uniqueVersion `101803`）· 共 **203 个 API**、**169 个 hook**。
+> DeepSeek ChatBox v1.18.3（uniqueVersion `101803`）· 共 **207 个 API**、**169 个 hook**。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。
 
 ## 怎么调
@@ -457,6 +457,15 @@ CPL 版本、插件列表、hook/API 目录、主动触发 hook
 | `schedule.after` | 延时调用本插件 API | `spec` |
 | `schedule.list` | 定时任务列表 | — |
 | `schedule.cancel` | 取消定时任务 | `jobId` |
+
+## mixins（`mixins.*`，4 个）
+
+| 接口 | 说明 | 参数 |
+| --- | --- | --- |
+| `mixins.register` | 给某个工具挂插桩（head/args/return/around/replace） | `spec` |
+| `mixins.unregister` | 摘掉自己的插桩 | `id?`, `target?` |
+| `mixins.list` | 本插件已注册的插桩 | — |
+| `mixins.targets` | 全部被插桩的目标与条数 | — |
 
 ## apis（`apis.*`，3 个）
 

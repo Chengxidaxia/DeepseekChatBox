@@ -256,6 +256,12 @@ const API_SPECS = [
   ['tools.call', '调用工具', ['name', 'args']],
   ['tools.names', '工具名数组', []],
 
+  /* mixin：向工具调用插桩（v1.18.4） */
+  ['mixins.register', '给某个工具挂插桩（head/args/return/around/replace）', ['spec']],
+  ['mixins.unregister', '摘掉自己的插桩', ['id?', 'target?']],
+  ['mixins.list', '本插件已注册的插桩', []],
+  ['mixins.targets', '全部被插桩的目标与条数', []],
+
   /* hook */
   ['hooks.register', '注册 hook', ['spec']],
   ['hooks.unregister', '注销 hook', ['hookId']],

@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.18.3**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.18.4**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -282,7 +282,7 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 
 ```
 myplugin.zip
-├─ data.json        清单：id / version / uniqueVersion（可选）/ name / description / author / permissions / requires …
+├─ data.json        清单：id / version / uniqueVersion（可选）/ name / description / author / permissions / requires / traits / mixins …
 ├─ contents/*.json  方法定义：{ id, name, actions:[{type,event,args}], before, after }（声明式拦截用这个就够了）
 ├─ scripts/*.ts|js|py|lua|rb  代码（根目录才是入口，子目录只作模块）
 ├─ assets/          素材
@@ -332,12 +332,45 @@ myplugin.zip
 | 插件内调用别的插件的工具 | 必须写全 `别的ns:foo`（或兼容写法 `别的ns__foo`）；裸名永远不会落到别的插件上 |
 | 两个插件注册同名工具 | 不会互相覆盖：各自带自己的命名空间，都能被调到 |
 
+#### 复用与插桩：traits 与 mixin（v1.18.4）
+
+两套机制，别混：
+
+| | `traits` | `mixins` |
+|---|---|---|
+| 作用 | 安装期把别的插件声明的**权限 / 依赖 / 默认配置**抄过来 | 运行期往**别人的工具调用**里插一段自己的代码 |
+| 时机 | 安装 / 启动时算一次，之后不再变 | 每次工具调用都生效 |
+| 写法 | `"traits": ["base", "net@>=1.2.0"]`（字符串数组） | `"mixins": [{ "target": "ns:tool", "at": "head", "handler": "apiId" }]`（对象数组） |
+| 类比 | PHP trait / Scala trait | Forge `@Inject`、Fabric `wrapOperation` |
+
+mixin 的五个注入点：
+
+| `at` | 时机 | 能做什么 |
+|---|---|---|
+| `head` | 调用前 | 改参数；返回 `{ cancel: true, result }` 短路 |
+| `args` | 调用前 | 整体替换参数 |
+| `return` | 拿到结果后 | 改返回值（`undefined` = 不改） |
+| `around` | 完全包裹 | 自己调 `ctx.proceed()`，可多次、可改结果 |
+| `replace` | 完全替代 | 不跑原实现 |
+
+```js
+cdcp.mixins.register({
+  id: 'trim-web', target: 'cdcptools:web_search', at: 'return',
+  handler: async (ctx) => ({ ok: true, text: ctx.result.text.slice(0, 2000) }),
+});
+```
+
+顺序按 `priority`（大的在外层）→ `order` → 注册序；单层抛错只跳过自己（计入熔断），工具照常执行；
+插件禁用 / 卸载 / 重载时插桩一起摘掉。需要 `tools` 权限。
+
+> v1.18.0~1.18.3 里的 `mixins` 就是现在的 `traits`；旧包的字符串数组写法仍然兼容，对象数组才是新 mixin。
+
 #### 接口规模
 
 | 侧 | hook 点 | 能力 API |
 |---|---|---|
 | `json` | 91 | 92 |
-| `js` / `py` | 169 | 200 |
+| `js` / `py` | 169 | 207 |
 
 hook 覆盖：消息 / 上下文 / 请求响应 / 工具 / 会话 / 分组 / 设置 / 存储 / 界面 / 网络 / 应用 / 插件 / 模型 / 子智能体 / 附件 / 检索 / 用量。
 API 覆盖：消息 / 会话 / 分组 / 工具 / hook / 事件总线 / KV / 配置 / 网络（含流式）/ 文件 / 界面 / 日志 / 工具函数 / AI / 上下文 / 插件治理 / 设置 / 附件 / 备份 / 定时任务 / 对话运行 / 运行观测 / token / 提示词 / 模型 / 平台。
@@ -656,6 +689,7 @@ PCIe 往返和实现风险（Node 22 也没内置 WebGPU）。
 | Lua / Ruby 插件 | v1.17.0 | `scripts/*.lua` / `*.rb` 长驻子进程 + `cdcp` 库，注册 hook / 工具 / API；卸载自动回收进程 |
 | 脚本解释器可配置 | v1.17.0 | 设置 → 通用 → 脚本解释器：Python / Lua / Ruby 三行独立配置，留空自动探测；`/api/langs/probe`、`/api/langs/list` |
 | 便携版修复 | v1.17.1 | `portable/build.mjs` 的 CPL 内联清单补 `jsruntime` / `tsruntime` / `langs`，修 v1.17.0 便携版 exe 启动失败；打包时的 ESM 检测改为只认行首语句 |
+| traits 与 mixin 拆分 | v1.18.4 | 原 `mixins`（声明面合并）改名 `traits`，旧字符串写法兼容；新增 Forge / Fabric 式 `mixins`：`head` / `args` / `return` / `around` / `replace` 五种注入点给工具调用插桩，带 priority 排序、熔断与卸载清理；API 共 207 个 |
 
 ---
 

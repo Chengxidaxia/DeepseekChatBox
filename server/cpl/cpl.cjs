@@ -285,6 +285,128 @@ function createCpl(opts = {}) {
     return list.length - kept.length;
   }
 
+  /* --------------------------- 工具插桩（mixin） --------------------------- */
+
+  /**
+   * 注册一条插桩（Forge / Fabric 式 mixin 的 CPL 版）。
+   * target 解析成具体工具（支持 `ns:id` 与 `ns@>=1.2.0:id`），解析不到直接抛，
+   * 不允许「注册成功但其实没挂上」这种静默失效。
+   */
+  function registerMixinFor(ns, spec) {
+    if (!spec || !spec.target) throw new Error('mixins.register 需要 target');
+    const { tool, reason } = registry.resolveTool(String(spec.target), { selfNs: ns });
+    if (!tool) throw new Error(`mixin 目标不存在：${spec.target}${reason ? `（${reason}）` : ''}`);
+    if (typeof spec.handler !== 'function') throw new Error('mixins.register 需要 handler 函数');
+    const at = String(spec.at || 'head').toLowerCase();
+    const r = registry.registerMixin({
+      ns,
+      id: spec.id || `${tool.id}@${at}`,
+      target: tool.fullId,
+      at,
+      handler: spec.handler,
+      plugin: ns,
+      priority: spec.priority,
+      order: spec.order,
+      timeout: spec.timeout,
+    });
+    if (!r.ok) throw new Error(r.reason);
+    logLine('info', ns, [`mixin ${r.fullId}@${r.at} → ${tool.fullId}`]);
+    return r;
+  }
+
+  function unregisterMixinsFor(ns, id, target) {
+    return registry.unregisterMixin(ns, id, target);
+  }
+
+  /** 工具返回值归一成 {ok,text} 口径；顺手认 `{ result: ... }` 这种简写 */
+  function normalizeToolOut(out) {
+    if (out && typeof out === 'object' && !Array.isArray(out)) {
+      if (out.result !== undefined && out.ok === undefined && out.text === undefined) return normalizeToolOut(out.result);
+      return out;
+    }
+    return { ok: true, text: String(out ?? '') };
+  }
+
+  /**
+   * 洋葱执行：priority 高的在外层，同 priority 按 order，再按注册序。
+   * 每层抛错只熔断它自己并放行内层 —— 插件写坏不能把工具调用整体带崩。
+   */
+  async function invokeWithMixins(entry, args, meta) {
+    const list = registry.mixinsFor(entry.fullId);
+    const core = async (a) => withTimeout(
+      entry.handler(a || {}, meta),
+      entry.timeout || 120000,
+      `tool:${entry.display || entry.id}`,
+    );
+    if (!list.length) return core(args);
+    let fn = core;
+    for (let i = list.length - 1; i >= 0; i--) fn = wrapMixinLayer(list[i], fn, meta);
+    return fn(args);
+  }
+
+  function wrapMixinLayer(m, inner, callMeta) {
+    const call = (ctx) => withTimeout(
+      Promise.resolve().then(() => m.handler(ctx)),
+      m.timeout || 15000,
+      `mixin:${m.fullId}`,
+    );
+    const guard = async (run, fallback) => {
+      if (!breakerOk(m.fullId)) return fallback();
+      try { return await run(); }
+      catch (e) {
+        breakerFail(m.fullId, e);
+        logLine('error', m.plugin, [`mixin ${m.fullId}@${m.at} 失败，已跳过：${e.message}`]);
+        return fallback();
+      }
+    };
+    const nextArgs = (args, out) => {
+      const next = out && typeof out === 'object' && !Array.isArray(out) && out.args ? out.args : null;
+      return next && typeof next === 'object' && !Array.isArray(next) ? next : args;
+    };
+    switch (m.at) {
+      case 'replace':
+        return async (args) => guard(async () => {
+          const out = await call({
+            at: 'replace', target: m.target, args, meta: callMeta,
+            proceed: (a) => inner(a === undefined ? args : a),
+          });
+          return normalizeToolOut(out);
+        }, () => inner(args));
+      case 'around':
+        return async (args) => guard(async () => {
+          const out = await call({
+            at: 'around', target: m.target, args, meta: callMeta,
+            proceed: (a) => inner(a === undefined ? args : a),
+          });
+          return out === undefined ? inner(args) : normalizeToolOut(out);
+        }, () => inner(args));
+      case 'return':
+        return async (args) => {
+          const result = await inner(args);
+          return guard(async () => {
+            const out = await call({ at: 'return', target: m.target, args, meta: callMeta, result });
+            return out === undefined ? result : normalizeToolOut(out);
+          }, () => result);
+        };
+      case 'args':
+        return async (args) => guard(async () => {
+          const out = await call({ at: 'args', target: m.target, args, meta: callMeta });
+          return inner(nextArgs(args, out));
+        }, () => inner(args));
+      case 'head':
+      default:
+        return async (args) => guard(async () => {
+          const out = await call({ at: 'head', target: m.target, args, meta: callMeta });
+          if (out && typeof out === 'object' && out.cancel) {
+            return out.result !== undefined
+              ? normalizeToolOut(out.result)
+              : { ok: false, text: `mixin ${m.fullId} 取消了调用但没给 result` };
+          }
+          return inner(nextArgs(args, out));
+        }, () => inner(args));
+    }
+  }
+
   /* ------------------------------ 工具调用 ------------------------------ */
 
   async function callTool(name, args, meta = {}) {
@@ -300,7 +422,7 @@ function createCpl(opts = {}) {
     const started = Date.now();
     let out;
     try {
-      out = await withTimeout(entry.handler(useArgs || {}, meta), entry.timeout || 120000, `tool:${name}`);
+      out = await invokeWithMixins(entry, useArgs || {}, meta);
       if (!out || typeof out !== 'object') out = { ok: true, text: String(out ?? '') };
     } catch (e) {
       out = { ok: false, text: `工具 ${name} 执行失败：${e.message}` };
@@ -1136,6 +1258,8 @@ function createCpl(opts = {}) {
     rt.enabled = true;
     rt.error = null;
     rt.loadedAt = Date.now();
+    /* data.json 里声明的 mixins：handler 写本插件 API 名，宿主代挂 */
+    if (Array.isArray(meta.mixins) && meta.mixins.length) bindJsonMixins(rt);
     await emit('cpl.after_load', { plugin: meta });
     /* 内置插件没有 json 方法/脚本，走原来那句会显示「0 方法 / 0 脚本」，看着像没加载成功。
      * 对它们换成能说明真实状态的说法。 */
@@ -1148,8 +1272,40 @@ function createCpl(opts = {}) {
     } else logLine('info', meta.ns, [`已加载 v${meta.version || meta.uniqueVersion}（${rt.methods.length} 方法 / ${rt.scripts.length} 脚本）`]);
   }
 
-  function unloadPlugin(rt, opt = {}) {
+  /**
+   * data.json 里声明的 mixins（JSON 插件没有代码，插桩体只能是本插件注册的 API）。
+   * 每条：{ target, at, handler: 'apiId', id?, priority?, order?, timeout? }
+   */
+  function bindJsonMixins(rt) {
     const { meta } = rt;
+    for (const [i, mx] of (meta.mixins || []).entries()) {
+      const apiName = mx.handler || mx.api;
+      if (!apiName) {
+        logLine('warn', meta.ns, [`mixins[${i}] 没写 handler，跳过（JSON 插桩需要指定本插件 API）`]);
+        continue;
+      }
+      const fn = resolveApiPath(rt.api, String(apiName));
+      if (typeof fn !== 'function') {
+        logLine('error', meta.ns, [`mixins[${i}] 的 handler 不是本插件 API：${apiName}`]);
+        continue;
+      }
+      try {
+        registerMixinFor(meta.ns, {
+          id: mx.id || `json-${i}`,
+          target: mx.target,
+          at: mx.at,
+          priority: mx.priority,
+          order: mx.order,
+          timeout: mx.timeout,
+          handler: (ctx) => fn(ctx),
+        });
+      } catch (e) {
+        logLine('error', meta.ns, [`mixins[${i}] 注册失败：${e.message}`]);
+      }
+    }
+  }
+
+  function unloadPlugin(rt, opt = {}) {    const { meta } = rt;
     // python 子进程必须显式收掉：否则重载一次就多一个常驻进程
     const w = pyWorkers.get(meta.ns);
     if (w) {
@@ -1178,6 +1334,12 @@ function createCpl(opts = {}) {
     }
     for (const [k, a] of [...registry.apis]) if (!a.builtin) registry.apis.delete(k);
     for (const [k, u] of [...registry.ui]) if (!builtins.has(u.plugin)) registry.ui.delete(k);
+    for (const [k, list] of [...registry.mixins]) {
+      const kept = list.filter((m) => builtins.has(m.ns));
+      if (kept.length) registry.mixins.set(k, kept);
+      else registry.mixins.delete(k);
+    }
+    registry._sortedMixins.clear();
     registry._dirty = true;
 
     /* list 必须是「全部已装插件」。
@@ -1269,7 +1431,7 @@ function createCpl(opts = {}) {
     };
     writeJsonFile(path.join(dir, '_cpl-state.json'), state);
 
-    try { applyMixins(pkg.meta); } catch (e) { throw new Error(e.message); }
+    try { applyTraits(pkg.meta); } catch (e) { throw new Error(e.message); }
     const rt = buildRuntime(pkg, dir, state);
     plugins.set(ns, rt);
 
@@ -1290,25 +1452,26 @@ function createCpl(opts = {}) {
   }
 
   /**
-   * 把 mixins 声明的插件内容并进 meta（v1.18.0）。
+   * 把 traits 声明的插件内容并进 meta（v1.18.0 起；v1.18.4 前这个功能叫 mixin）。
    * 合并的是「声明面」：permissions / requires / loadAfter / loadBefore / config。
-   * 顺序要求：mixin 必须已安装且启用，且沿链递归、检测循环。
+   * 顺序要求：提供方必须已安装，且沿链递归、检测循环。
+   * 注意：这是**安装期的一次性拷贝**，运行期不重算（提供方升级/禁用不会回溯）。
    */
-  function applyMixins(meta) {
-    const list = Array.isArray(meta.mixins) ? meta.mixins : [];
+  function applyTraits(meta) {
+    const list = Array.isArray(meta.traits) ? meta.traits : [];
     if (!list.length) return meta;
     const seen = new Set([meta.ns]);
     const acc = { permissions: [], requires: [], loadAfter: [], loadBefore: [], config: {} };
     const walk = (refs) => {
       for (const ref of refs) {
         const p = tryParseRef(ref, { selfNs: meta.ns });
-        if (!p) throw new Error(`mixin 声明无法解析：${ref}`);
-        if (seen.has(p.ns)) throw new Error(`mixin 循环或重复：${p.ns}`);
+        if (!p) throw new Error(`traits 声明无法解析：${ref}`);
+        if (seen.has(p.ns)) throw new Error(`traits 循环或重复：${p.ns}`);
         seen.add(p.ns);
         const dep = plugins.get(p.ns);
-        if (!dep) throw new Error(`mixin 依赖的插件未安装：${p.ns}`);
-        if (p.range && !matchVersion(p, dep.meta)) throw new Error(`mixin ${p.ns} 版本不满足 ${p.range.text}`);
-        walk(dep.meta.mixins || []);
+        if (!dep) throw new Error(`traits 依赖的插件未安装：${p.ns}`);
+        if (p.range && !matchVersion(p, dep.meta)) throw new Error(`traits ${p.ns} 版本不满足 ${p.range.text}`);
+        walk(dep.meta.traits || []);
         acc.permissions.push(...(dep.meta.permissions || []));
         acc.requires.push(...(dep.meta.requires || []));
         acc.loadAfter.push(dep.meta.ns, ...(dep.meta.loadAfter || []));
@@ -1325,8 +1488,10 @@ function createCpl(opts = {}) {
     meta.loadBefore = [...new Set([...meta.loadBefore, ...acc.loadBefore])]
       .filter((r) => (tryParseRef(r, { selfNs: meta.ns }) || {}).ns !== meta.ns);
     meta.config = { ...acc.config, ...(meta.config || {}) };
-    meta.mixinsApplied = [...seen].filter((x) => x !== meta.ns);
-    if (process.env.MIX_DEBUG) console.error('MIXDBG', meta.ns, JSON.stringify(acc.permissions), JSON.stringify(meta.permissions));
+    meta.traitsApplied = [...seen].filter((x) => x !== meta.ns);
+    if (process.env.TRAIT_DEBUG || process.env.MIX_DEBUG) {
+      console.error('TRAITDBG', meta.ns, JSON.stringify(acc.permissions), JSON.stringify(meta.permissions));
+    }
     return meta;
   }
 
@@ -1457,7 +1622,7 @@ function createCpl(opts = {}) {
         if (fileMap.has('_kv.json')) fileMap.delete('_kv.json');
         if (fileMap.has('_config.json')) fileMap.delete('_config.json');
         const pkg = parsePackage(fileMap, { source: 'zip' });
-        applyMixins(pkg.meta);
+        applyTraits(pkg.meta);
         const rt = buildRuntime(pkg, dir, state);
         plugins.set(ns, rt);
         list.push(rt);
@@ -1599,8 +1764,12 @@ function createCpl(opts = {}) {
       loadBefore: rt.meta.loadBefore,
       conflicts: rt.meta.conflicts,
       config: rt.meta.config,
+      /* traits：安装期抄来的声明面（v1.18.4 前叫 mixins） */
+      traits: rt.meta.traits || [],
+      traitsApplied: rt.meta.traitsApplied || [],
+      /* mixins：本插件声明的插桩（对象数组），以及实际注册成功的条目 */
       mixins: rt.meta.mixins || [],
-      mixinsApplied: rt.meta.mixinsApplied || [],
+      mixinsRegistered: (registry.stats().byPlugin[rt.meta.ns] || {}).mixins || 0,
       builtin: Boolean(rt.meta.builtin),
       enabled: rt.enabled,
       status: rt.status,
@@ -1698,6 +1867,7 @@ function createCpl(opts = {}) {
     loadInstalled, reloadAll, install, uninstall, setEnabled, registerBuiltin, registerBuiltinSync, registerVirtualPlugin,
     // 分发
     emit, emitEvent, on, off, registerHookFor, unregisterHookFor, callTool,
+    registerMixinFor, unregisterMixinsFor,
     unmetRequires, dependentsOf,
     pushUi, uiExtensions: uiSnapshot, removeUi, setPluginConfig,
     // 查询

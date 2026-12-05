@@ -317,6 +317,36 @@ function createApiBridge({ cpl, plugin }) {
       async emit(hookId, ctx) { return cpl.emit(hookId, ctx || {}, { from: ns }); },
     },
 
+    /* ------------------------------- mixins ------------------------------- */
+    /* 插桩：往「别人的工具调用」里插一段自己的逻辑（Forge / Fabric 式）。
+     * 需要 tools 权限 —— 能读到目标工具的参数与结果。 */
+    mixins: {
+      register(spec) {
+        need('tools');
+        return cpl.registerMixinFor(ns, spec);
+      },
+      unregister(id, target) {
+        need('tools');
+        return cpl.unregisterMixinsFor(ns, id, target === undefined ? undefined : String(target));
+      },
+      list() {
+        const out = [];
+        for (const [target, list] of cpl.registry.mixins) {
+          for (const m of list) {
+            if (m.plugin !== ns) continue;
+            out.push({ id: m.id, fullId: m.fullId, target, at: m.at, priority: m.priority, order: m.order });
+          }
+        }
+        return out;
+      },
+      targets() {
+        return [...cpl.registry.mixins.keys()].map((target) => ({
+          target,
+          count: (cpl.registry.mixins.get(target) || []).length,
+        }));
+      },
+    },
+
     /* -------------------------------- apis -------------------------------- */
     /* 插件自己的 API：别的插件写 'myplug:check' 或 'myplug@>=1.0.0:check' 调 */
     apis: {

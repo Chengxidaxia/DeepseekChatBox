@@ -41,6 +41,9 @@ function prettyToolName(displayOrId, ns) {
   return i === -1 ? s : `${s.slice(0, i)}:${s.slice(i + TOOL_NAME_SEP.length)}`;
 }
 
+/** 插桩点（对应 Forge/Fabric 的 @Inject at）：方法调用前 / 改参数 / 取返回值 / 完全包裹 / 完全替代 */
+const MIXIN_AT = new Set(['head', 'args', 'return', 'around', 'replace']);
+
 class Registry {
   constructor({ log = console.log } = {}) {
     this.log = log;
@@ -48,11 +51,13 @@ class Registry {
     this.hooks = new Map();       // hookId -> entry[]
     this.apis = new Map();        // fullId -> entry
     this.ui = new Map();          // slot:key -> entry
+    this.mixins = new Map();      // targetFullId -> entry[]（按 priority 排序后的插桩链）
     this.shadowed = [];           // 被覆盖的记录（诊断用）
     this.conflicts = [];          // 插件间同名冲突
     this._loadSeq = 0;
     this._dirty = true;
     this._sortedHooks = new Map();
+    this._sortedMixins = new Map();
   }
 
   nextSeq() { return ++this._loadSeq; }
@@ -117,6 +122,11 @@ class Registry {
     }
     for (const [k, v] of [...this.apis]) if (v.plugin === pluginNs) { this.apis.delete(k); n++; }
     for (const [k, v] of [...this.ui]) if (v.plugin === pluginNs) { this.ui.delete(k); n++; }
+    for (const [k, list] of [...this.mixins]) {
+      const kept = list.filter((m) => m.plugin !== pluginNs);
+      if (kept.length !== list.length) { n += list.length - kept.length; this.mixins.set(k, kept); }
+    }
+    this._sortedMixins.clear();
     this._dirty = true;
     return n;
   }
@@ -255,6 +265,71 @@ class Registry {
     return out;
   }
 
+  /* -------------------------------- mixin ------------------------------- */
+
+  /**
+   * 注册一条插桩（Forge / Fabric 式 mixin 的 CPL 版）。
+   * 插的是「工具调用」这条方法：target 是工具的 fullId（ns:id）。
+   * @param {{ns:string, id:string, target:string, at:string, handler:Function,
+   *          plugin?:string, priority?:number, order?:number, timeout?:number}} e
+   */
+  registerMixin(e) {
+    if (!e || !e.target) return { ok: false, reason: 'mixin 缺少 target' };
+    const at = String(e.at || 'head').toLowerCase();
+    if (!MIXIN_AT.has(at)) {
+      return { ok: false, reason: `mixin 注入点非法：${at}（可用：${[...MIXIN_AT].join(', ')}）` };
+    }
+    if (typeof e.handler !== 'function') return { ok: false, reason: 'mixin 需要 handler 函数' };
+    const entry = {
+      fullId: `${e.ns}:${e.id}`,
+      ns: e.ns,
+      id: String(e.id),
+      at,
+      target: e.target,
+      handler: e.handler,
+      plugin: e.plugin || e.ns,
+      priority: Number(e.priority) || 0,
+      order: Number(e.order) || 0,
+      timeout: Number(e.timeout) || 0,
+      seq: this.nextSeq(),
+    };
+    const list = this.mixins.get(e.target) || [];
+    // 同一插件、同一目标、同一注入点只允许一条：重复注册多半是热重载没清干净
+    if (list.some((m) => m.fullId === entry.fullId && m.at === at)) {
+      return { ok: false, reason: `同一插件对同一目标重复插桩：${entry.fullId}@${at}` };
+    }
+    list.push(entry);
+    this.mixins.set(e.target, list);
+    this._sortedMixins.delete(e.target);
+    this._dirty = true;
+    return { ok: true, fullId: entry.fullId, target: e.target, at };
+  }
+
+  /** 注销插桩：只给 ns 时清掉该插件全部，给了 id / target 就再收窄 */
+  unregisterMixin(ns, id, target) {
+    let n = 0;
+    for (const [k, list] of [...this.mixins]) {
+      if (target && k !== target) continue;
+      const kept = list.filter((m) => !(m.plugin === ns && (!id || m.id === String(id))));
+      if (kept.length !== list.length) {
+        n += list.length - kept.length;
+        if (kept.length) this.mixins.set(k, kept);
+        else this.mixins.delete(k);
+      }
+    }
+    if (n) { this._dirty = true; this._sortedMixins.clear(); }
+    return n;
+  }
+
+  /** 某目标上的插桩链：priority 高的在外层，同 priority 按 order，再按注册序 */
+  mixinsFor(fullId) {
+    if (this._sortedMixins.has(fullId)) return this._sortedMixins.get(fullId);
+    const list = (this.mixins.get(fullId) || []).slice()
+      .sort((a, b) => (b.priority - a.priority) || (a.order - b.order) || (a.seq - b.seq));
+    this._sortedMixins.set(fullId, list);
+    return list;
+  }
+
   /* -------------------------------- API -------------------------------- */
 
   registerApi(e) {
@@ -302,22 +377,28 @@ class Registry {
   stats() {
     const byPlugin = {};
     for (const t of this.tools.values()) {
-      byPlugin[t.plugin] = byPlugin[t.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0 };
+      byPlugin[t.plugin] = byPlugin[t.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0, mixins: 0 };
       byPlugin[t.plugin].tools++;
     }
     for (const list of this.hooks.values()) {
       for (const h of list) {
-        byPlugin[h.plugin] = byPlugin[h.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0 };
+        byPlugin[h.plugin] = byPlugin[h.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0, mixins: 0 };
         byPlugin[h.plugin].hooks++;
       }
     }
     for (const a of this.apis.values()) {
-      byPlugin[a.plugin] = byPlugin[a.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0 };
+      byPlugin[a.plugin] = byPlugin[a.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0, mixins: 0 };
       byPlugin[a.plugin].apis++;
     }
     for (const u of this.ui.values()) {
-      byPlugin[u.plugin] = byPlugin[u.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0 };
+      byPlugin[u.plugin] = byPlugin[u.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0, mixins: 0 };
       byPlugin[u.plugin].ui++;
+    }
+    for (const list of this.mixins.values()) {
+      for (const m of list) {
+        byPlugin[m.plugin] = byPlugin[m.plugin] || { tools: 0, hooks: 0, apis: 0, ui: 0, mixins: 0 };
+        byPlugin[m.plugin].mixins++;
+      }
     }
     return {
       tools: this.tools.size,
@@ -325,6 +406,8 @@ class Registry {
       hookPoints: this.hooks.size,
       apis: this.apis.size,
       ui: this.ui.size,
+      mixins: [...this.mixins.values()].reduce((n, l) => n + l.length, 0),
+      mixinTargets: this.mixins.size,
       byPlugin,
       shadowed: this.shadowed.slice(-50),
       conflicts: this.conflicts.slice(-50),
@@ -332,10 +415,10 @@ class Registry {
   }
 
   clear() {
-    this.tools.clear(); this.hooks.clear(); this.apis.clear(); this.ui.clear();
+    this.tools.clear(); this.hooks.clear(); this.apis.clear(); this.ui.clear(); this.mixins.clear();
     this.shadowed.length = 0; this.conflicts.length = 0;
-    this._sortedHooks.clear(); this._dirty = true;
+    this._sortedHooks.clear(); this._sortedMixins.clear(); this._dirty = true;
   }
 }
 
-module.exports = { Registry, KIND, TOOL_NAME_SEP, toolDisplayName, prettyToolName };
+module.exports = { Registry, KIND, TOOL_NAME_SEP, MIXIN_AT, toolDisplayName, prettyToolName };
