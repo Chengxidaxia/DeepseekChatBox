@@ -357,6 +357,25 @@ function createCpl(opts = {}) {
     return registry.unregisterMixin(ns, id, target);
   }
 
+  /**
+   * 工具入参归一：OpenAI 的 `function.arguments` 是 JSON **字符串**，
+   * 而工具 handler 全都按 `args.xxx` 取字段。这里统一解析成对象，
+   * 否则字符串进到 handler 里 `args.query` 恒为 undefined，
+   * 表现为「参数明明传了却报缺少 xxx 参数」。
+   */
+  function normalizeCallArgs(a) {
+    if (a && typeof a === 'object' && !Array.isArray(a)) return a;
+    if (typeof a !== 'string') return {};
+    const s = a.trim();
+    if (!s) return {};
+    try {
+      const v = JSON.parse(s);
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  }
+
   /** 工具返回值归一成 {ok,text} 口径；顺手认 `{ result: ... }` 这种简写 */
   function normalizeToolOut(out) {
     if (out && typeof out === 'object' && !Array.isArray(out)) {
@@ -497,8 +516,9 @@ function createCpl(opts = {}) {
     const { tool: entry, reason } = registry.resolveTool(name, { selfNs: meta.selfNs || meta.caller });
     if (!entry) return { ok: false, text: reason || `未知工具：${name}` };
     const inner = { ...meta, depth: depth + 1 };
-    const before = await emit('tool.before_call', { name, args: args || {}, tool: entry, caller: meta.caller }, inner);
-    let useArgs = before.args ?? args;
+    const plainArgs = normalizeCallArgs(args);
+    const before = await emit('tool.before_call', { name, args: plainArgs, tool: entry, caller: meta.caller }, inner);
+    let useArgs = before.args !== undefined ? normalizeCallArgs(before.args) : plainArgs;
     const started = Date.now();
     let out;
     try {

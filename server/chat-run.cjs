@@ -332,8 +332,25 @@ function createChatRuns({
 
       // 执行工具
       const roundRecords = [];
-      for (const call of calls) {
-        if (run.aborted) break;
+      // 同一轮里多条 tool 结果必须串成一条链。全部挂在 assistant 下会变成兄弟分支，
+      // 而 appendMessages 只把 selectedChildId 指向最后一个 → 分支链上只剩 1 条 tool 消息，
+      // 下一轮请求 tool_calls(2) 与 tool(1) 不配对，上游直接 400 insufficient tool messages。
+      let toolParentId = run.parentId;
+      const pushToolMsg = (callId, name, content, okFlag, ms) => {
+        const node = store.appendToolMessage(conv.id, { callId, name, content, ok: okFlag, ms, parentId: toolParentId });
+        if (node && node.id) toolParentId = node.id;
+        return node;
+      };
+      // 中止时剩下的调用也要补 tool 消息，否则同样留下不配对的历史
+      const stopRest = (from) => {
+        for (let i = from; i < calls.length; i++) {
+          const c = calls[i];
+          pushToolMsg(c.id || uid('call'), c.function?.name || 'unknown', '已停止', false, 0);
+        }
+      };
+      for (let ci = 0; ci < calls.length; ci++) {
+        const call = calls[ci];
+        if (run.aborted) { stopRest(ci); break; }
         const callId = call.id || uid('call');
         const name = call.function?.name || 'unknown';
         const args = call.function?.arguments || '{}';
@@ -347,8 +364,9 @@ function createChatRuns({
           out = { ok: false, text: '工具调用失败：' + e.message };
         }
         if (run.aborted) {
-          // 已停止：仍补一条 tool 消息，否则下次请求 tool_calls 与 tool 不配对
-          store.appendToolMessage(conv.id, { callId, name, content: '已停止', ok: false, ms: nowMs() - t0, parentId: run.parentId });
+          // 已停止：仍补 tool 消息（含剩余调用），否则下次请求 tool_calls 与 tool 不配对
+          pushToolMsg(callId, name, '已停止', false, nowMs() - t0);
+          stopRest(ci + 1);
           break;
         }
         let payloadOut = out || { ok: false, text: '空结果' };
@@ -359,7 +377,7 @@ function createChatRuns({
         const ms = payloadOut.elapsedMs ?? (nowMs() - t0);
         const rec = { id: callId, name, args, content, ok: okFlag, ms, data: payloadOut.data };
         roundRecords.push(rec);
-        store.appendToolMessage(conv.id, { callId, name, content, ok: okFlag, ms, parentId: run.parentId });
+        pushToolMsg(callId, name, content, okFlag, ms);
         log(`[tool] ${run.logTag} ${name} ${okFlag ? '成功' : '失败'} ${ms}ms 输出=${String(content).length} 字`);
         pushEvent(run, 'tool.result', { round, callId, name, ok: okFlag, text: content, ms, data: payloadOut.data });
         await emitHook('tool.after_result', { name, result: payloadOut, callId, ms });

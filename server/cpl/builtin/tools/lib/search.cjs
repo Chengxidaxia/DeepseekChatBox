@@ -1,7 +1,8 @@
 /* 内置工具库：search（由 tools/index.cjs 组合，不属于插件 API） */
 'use strict';
 
-const { fetchBuffer } = require('./net.cjs');
+const { fetchDoc } = require('./net.cjs');
+const { stripTags, decodeEntities } = require('./html.cjs');
 
 function xmlValue(xml, tag) {
   const m = new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)<\\/' + tag + '>').exec(xml);

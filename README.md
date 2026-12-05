@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.18.4**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.18.5**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -709,6 +709,7 @@ PCIe 往返和实现风险（Node 22 也没内置 WebGPU）。
 | 便携版修复 | v1.17.1 | `portable/build.mjs` 的 CPL 内联清单补 `jsruntime` / `tsruntime` / `langs`，修 v1.17.0 便携版 exe 启动失败；打包时的 ESM 检测改为只认行首语句 |
 | traits 与 mixin 拆分 | v1.18.4 | 原 `mixins`（声明面合并）改名 `traits`，旧字符串写法兼容；新增 Forge / Fabric 式 `mixins`：`head` / `args` / `return` / `around` / `replace` 五种注入点给工具调用插桩，带 priority 排序、熔断与卸载清理；API 共 207 个 |
 | mixin 扩展到流程点 | v1.18.4 | `target` 支持 `hook:<hookId>`（169 个流程点全部可挂，`replace` 即接管宿主流程）与 `*`（通配所有工具与 hook）；hook 目标拿到的是流程 ctx 本体，额外信息在 `ctx.__mixin`；修 JSON 插件 `mixins[].handler` 找不到本插件 API 的老问题 |
+| 工具参数与多工具修复 | v1.18.5 | 修三处：① 工具入参是 JSON 字符串时未解析，导致所有工具都报「缺少 xxx 参数」；② 同一轮多个工具结果被挂成兄弟分支，分支链只留最后一条，下一轮必然 400 `insufficient tool messages`；③ 搜索库漏引 `fetchDoc` / `stripTags` / `decodeEntities`，三个搜索引擎全挂 |
 
 ---
 
