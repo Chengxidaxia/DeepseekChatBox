@@ -462,7 +462,7 @@ CPL 版本、插件列表、hook/API 目录、主动触发 hook
 
 | 接口 | 说明 | 参数 |
 | --- | --- | --- |
-| `mixins.register` | 给某个工具挂插桩（head/args/return/around/replace） | `spec` |
+| `mixins.register` | 给工具 / hook 流程点挂插桩（target 支持工具名、hook:<id>、*） | `spec` |
 | `mixins.unregister` | 摘掉自己的插桩 | `id?`, `target?` |
 | `mixins.list` | 本插件已注册的插桩 | — |
 | `mixins.targets` | 全部被插桩的目标与条数 | — |

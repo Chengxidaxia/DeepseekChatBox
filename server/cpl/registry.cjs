@@ -286,6 +286,8 @@ class Registry {
       id: String(e.id),
       at,
       target: e.target,
+      kind: e.kind || 'tool',
+      hookId: e.hookId || null,
       handler: e.handler,
       plugin: e.plugin || e.ns,
       priority: Number(e.priority) || 0,
@@ -300,7 +302,9 @@ class Registry {
     }
     list.push(entry);
     this.mixins.set(e.target, list);
-    this._sortedMixins.delete(e.target);
+    // 通配插桩会影响所有目标，必须整体清缓存
+    if (entry.target === '*') this._sortedMixins.clear();
+    else this._sortedMixins.delete(entry.target);
     this._dirty = true;
     return { ok: true, fullId: entry.fullId, target: e.target, at };
   }
@@ -322,10 +326,16 @@ class Registry {
   }
 
   /** 某目标上的插桩链：priority 高的在外层，同 priority 按 order，再按注册序 */
+  /**
+   * 某目标的插桩链：priority 高的在外层，同 priority 按 order，再按注册序。
+   * `*` 通配（对所有工具 / 所有 hook 生效）排在最外层 —— 审计、统一限流这类横切逻辑用它。
+   */
   mixinsFor(fullId) {
     if (this._sortedMixins.has(fullId)) return this._sortedMixins.get(fullId);
-    const list = (this.mixins.get(fullId) || []).slice()
-      .sort((a, b) => (b.priority - a.priority) || (a.order - b.order) || (a.seq - b.seq));
+    const cmp = (a, b) => (b.priority - a.priority) || (a.order - b.order) || (a.seq - b.seq);
+    const own = (this.mixins.get(fullId) || []).slice().sort(cmp);
+    const wild = fullId === '*' ? [] : (this.mixins.get('*') || []).slice().sort(cmp);
+    const list = wild.concat(own);
     this._sortedMixins.set(fullId, list);
     return list;
   }

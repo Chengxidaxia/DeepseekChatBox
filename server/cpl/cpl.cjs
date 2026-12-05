@@ -244,26 +244,41 @@ function createCpl(opts = {}) {
   /**
    * 触发一个 hook。处理器按 before/after 拓扑顺序执行；
    * 可改写型 hook 的返回值会合并进 ctx（返回 {patch:{...}} 或直接返回对象）。
+   *
+   * 外层可以再套 mixin（target: 'hook:<id>'）：mixin 的 replace 能整段接管这个点，
+   * around 能包裹「全部普通 hook 的顺序执行」，head/return 能改进出 ctx。
+   * 这就是「插件自行接管流程」的入口 —— 宿主不再独占某个点的处理权。
    */
   async function emit(hookId, ctx = {}, meta = {}) {
     const spec = HOOK_MAP.get(hookId);
     const list = registry.orderedHooks(hookId);
-    if (!list.length) return ctx;
-    let cur = ctx;
-    for (const h of list) {
-      if (!breakerOk(h.fullId)) continue;
-      try {
-        const res = await withTimeout(h.handler(cur), h.timeout || DEFAULT_HOOK_TIMEOUT, `${h.fullId}@${hookId}`);
-        if (res && typeof res === 'object') {
-          const patch = res.patch && typeof res.patch === 'object' ? res.patch : (spec?.patch ? res : null);
-          if (patch) cur = { ...cur, ...patch };
+    const chain = registry.mixinsFor(`hook:${hookId}`);
+    if (!list.length && !chain.length) return ctx;
+
+    /* 内层核心：所有普通 hook 按顺序 patch */
+    const core = async (cur) => {
+      let c = cur && typeof cur === 'object' ? cur : {};
+      for (const h of list) {
+        if (!breakerOk(h.fullId)) continue;
+        try {
+          const res = await withTimeout(h.handler(c), h.timeout || DEFAULT_HOOK_TIMEOUT, `${h.fullId}@${hookId}`);
+          if (res && typeof res === 'object') {
+            const patch = res.patch && typeof res.patch === 'object' ? res.patch : (spec?.patch ? res : null);
+            if (patch) c = { ...c, ...patch };
+          }
+        } catch (e) {
+          breakerFail(h.fullId, e);
+          logLine('error', h.plugin, [`hook ${hookId} (${h.fullId}) 失败：${e.message}`]);
         }
-      } catch (e) {
-        breakerFail(h.fullId, e);
-        logLine('error', h.plugin, [`hook ${hookId} (${h.fullId}) 失败：${e.message}`]);
       }
-    }
-    return cur;
+      return c;
+    };
+
+    if (!chain.length) return core(ctx);
+    let fn = core;
+    for (let i = chain.length - 1; i >= 0; i--) fn = wrapMixinLayer(chain[i], fn, { ...meta, hook: hookId, actualTarget: `hook:${hookId}` }, 'hook');
+    const out = await fn(ctx && typeof ctx === 'object' ? ctx : {});
+    return out && typeof out === 'object' && !Array.isArray(out) ? out : ctx;
   }
 
   function registerHookFor(ns, spec) {
@@ -292,16 +307,40 @@ function createCpl(opts = {}) {
    * target 解析成具体工具（支持 `ns:id` 与 `ns@>=1.2.0:id`），解析不到直接抛，
    * 不允许「注册成功但其实没挂上」这种静默失效。
    */
+  /**
+   * 注册一条插桩（Forge / Fabric 式 mixin 的 CPL 版）。
+   * target 支持三类：
+   *   - `hook:<hookId>`：挂在宿主的流程点上，replace 可完全接管该点的后续处理
+   *   - `*`：通配，对所有工具调用与所有 hook 生效（审计 / 限流这类横切逻辑）
+   *   - 其余按工具解析（`ns:id`、`ns@>=1.2.0:id`、内置工具裸名）
+   * 解析不到直接抛，不允许「注册成功但其实没挂上」这种静默失效。
+   */
   function registerMixinFor(ns, spec) {
     if (!spec || !spec.target) throw new Error('mixins.register 需要 target');
-    const { tool, reason } = registry.resolveTool(String(spec.target), { selfNs: ns });
-    if (!tool) throw new Error(`mixin 目标不存在：${spec.target}${reason ? `（${reason}）` : ''}`);
+    const raw = String(spec.target).trim();
+    let target = raw;
+    let kind = 'tool';
+    let hookId = null;
+    if (raw === '*') {
+      kind = 'all';
+    } else if (raw.startsWith('hook:')) {
+      hookId = raw.slice(5).trim();
+      if (!HOOK_MAP.has(hookId)) throw new Error(`mixin 目标 hook 不存在：${hookId}`);
+      kind = 'hook';
+      target = `hook:${hookId}`;
+    } else {
+      const { tool, reason } = registry.resolveTool(raw, { selfNs: ns });
+      if (!tool) throw new Error(`mixin 目标不存在：${raw}${reason ? `（${reason}）` : ''}`);
+      target = tool.fullId;
+    }
     if (typeof spec.handler !== 'function') throw new Error('mixins.register 需要 handler 函数');
     const at = String(spec.at || 'head').toLowerCase();
     const r = registry.registerMixin({
       ns,
-      id: spec.id || `${tool.id}@${at}`,
-      target: tool.fullId,
+      id: spec.id || `${hookId || target}@${at}`,
+      target,
+      kind,
+      hookId,
       at,
       handler: spec.handler,
       plugin: ns,
@@ -310,7 +349,7 @@ function createCpl(opts = {}) {
       timeout: spec.timeout,
     });
     if (!r.ok) throw new Error(r.reason);
-    logLine('info', ns, [`mixin ${r.fullId}@${r.at} → ${tool.fullId}`]);
+    logLine('info', ns, [`mixin ${r.fullId}@${r.at} → ${target}${kind === 'hook' ? '（流程点）' : ''}`]);
     return r;
   }
 
@@ -340,16 +379,53 @@ function createCpl(opts = {}) {
     );
     if (!list.length) return core(args);
     let fn = core;
-    for (let i = list.length - 1; i >= 0; i--) fn = wrapMixinLayer(list[i], fn, meta);
+    for (let i = list.length - 1; i >= 0; i--) fn = wrapMixinLayer(list[i], fn, { ...meta, actualTarget: entry.fullId });
     return fn(args);
   }
 
-  function wrapMixinLayer(m, inner, callMeta) {
-    const call = (ctx) => withTimeout(
-      Promise.resolve().then(() => m.handler(ctx)),
-      m.timeout || 15000,
-      `mixin:${m.fullId}`,
-    );
+  /**
+   * 包一层 mixin。mode='tool' 时结果按工具返回值归一化（可包成 {ok,text}）；
+   * mode='hook' 时结果就是新的 ctx 对象，不做归一化 —— hook 的返回必须是 ctx。
+   */
+  /**
+   * 包一层 mixin。
+   *
+   * 两种模式的区别只在 handler 收到的 ctx：
+   *   - tool：ctx = { at, target, mixinTarget, args, meta, result?, proceed? }
+   *   - hook：ctx **就是流程 ctx 本身**（引用传递，直接改字段就生效），
+   *           额外信息放在 ctx.__mixin = { at, target, registered, proceed, result }
+   * 这样 hook 上的 head 才能真正改掉宿主即将使用的 ctx。
+   */
+  function wrapMixinLayer(m, inner, callMeta, mode = 'tool') {
+    const isHook = mode === 'hook';
+    const realTarget = callMeta.actualTarget || m.target;
+    const norm = isHook
+      ? (out) => (out && typeof out === 'object' && !Array.isArray(out) ? out : undefined)
+      : normalizeToolOut;
+
+    const call = async (args, extra = {}) => {
+      let ctx;
+      if (isHook) {
+        ctx = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+        ctx.__mixin = {
+          at: m.at, target: realTarget, registered: m.target,
+          proceed: extra.proceed, result: extra.result,
+        };
+      } else {
+        ctx = { at: m.at, target: realTarget, mixinTarget: m.target, args, meta: callMeta, ...extra };
+        ctx.__mixin = { at: m.at, target: realTarget, registered: m.target, proceed: extra.proceed, result: extra.result };
+      }
+      try {
+        return await withTimeout(
+          Promise.resolve().then(() => m.handler(ctx)),
+          m.timeout || 15000,
+          `mixin:${m.fullId}`,
+        );
+      } finally {
+        if (isHook) delete ctx.__mixin;
+      }
+    };
+
     const guard = async (run, fallback) => {
       if (!breakerOk(m.fullId)) return fallback();
       try { return await run(); }
@@ -359,47 +435,46 @@ function createCpl(opts = {}) {
         return fallback();
       }
     };
+
+    /* 工具：{args} 或直接返回对象都算新参数；hook：返回值就是新 ctx */
     const nextArgs = (args, out) => {
-      const next = out && typeof out === 'object' && !Array.isArray(out) && out.args ? out.args : null;
-      return next && typeof next === 'object' && !Array.isArray(next) ? next : args;
+      if (!out || typeof out !== 'object' || Array.isArray(out)) return args;
+      if (isHook) return out;
+      const next = out.args && typeof out.args === 'object' && !Array.isArray(out.args) ? out.args : null;
+      return next || args;
     };
+
     switch (m.at) {
       case 'replace':
         return async (args) => guard(async () => {
-          const out = await call({
-            at: 'replace', target: m.target, args, meta: callMeta,
-            proceed: (a) => inner(a === undefined ? args : a),
-          });
-          return normalizeToolOut(out);
+          const out = await call(args, { proceed: (a) => inner(a === undefined ? args : a) });
+          return norm(out);
         }, () => inner(args));
       case 'around':
         return async (args) => guard(async () => {
-          const out = await call({
-            at: 'around', target: m.target, args, meta: callMeta,
-            proceed: (a) => inner(a === undefined ? args : a),
-          });
-          return out === undefined ? inner(args) : normalizeToolOut(out);
+          const out = await call(args, { proceed: (a) => inner(a === undefined ? args : a) });
+          return out === undefined ? inner(args) : norm(out);
         }, () => inner(args));
       case 'return':
         return async (args) => {
           const result = await inner(args);
           return guard(async () => {
-            const out = await call({ at: 'return', target: m.target, args, meta: callMeta, result });
-            return out === undefined ? result : normalizeToolOut(out);
+            const out = await call(args, { result });
+            return out === undefined ? result : norm(out);
           }, () => result);
         };
       case 'args':
         return async (args) => guard(async () => {
-          const out = await call({ at: 'args', target: m.target, args, meta: callMeta });
+          const out = await call(args);
           return inner(nextArgs(args, out));
         }, () => inner(args));
       case 'head':
       default:
         return async (args) => guard(async () => {
-          const out = await call({ at: 'head', target: m.target, args, meta: callMeta });
-          if (out && typeof out === 'object' && out.cancel) {
+          const out = await call(args);
+          if (!isHook && out && typeof out === 'object' && out.cancel) {
             return out.result !== undefined
-              ? normalizeToolOut(out.result)
+              ? norm(out.result)
               : { ok: false, text: `mixin ${m.fullId} 取消了调用但没给 result` };
           }
           return inner(nextArgs(args, out));
@@ -1284,9 +1359,14 @@ function createCpl(opts = {}) {
         logLine('warn', meta.ns, [`mixins[${i}] 没写 handler，跳过（JSON 插桩需要指定本插件 API）`]);
         continue;
       }
-      const fn = resolveApiPath(rt.api, String(apiName));
+      /* 先查注册表（cdcp.apis.register 注册的都在这里），再回退 bridge 上的点路径。
+         注意：bridge 上没有动态 API 属性，只查 resolveApiPath 会永远找不到 —— v1.18.4 的坑。 */
+      const apiRef = String(apiName);
+      const fullId = apiRef.includes(':') ? apiRef : `${meta.ns}:${apiRef}`;
+      const registered = registry.apis.get(fullId);
+      const fn = registered ? registered.fn : resolveApiPath(rt.api, apiRef);
       if (typeof fn !== 'function') {
-        logLine('error', meta.ns, [`mixins[${i}] 的 handler 不是本插件 API：${apiName}`]);
+        logLine('error', meta.ns, [`mixins[${i}] 的 handler 不是本插件 API：${apiName}（可用：cdcp.apis.register({ id: '${apiRef}' })）`]);
         continue;
       }
       try {

@@ -340,50 +340,99 @@ cdcp.run()
 > v1.18.4 之前这个字段叫 `mixins`。旧包里写 `"mixins": ["base"]`（字符串数组）仍按 traits 处理，不会失效；
 > 只有对象数组才是新 mixin。
 
-## 10. mixin：给别人的工具插桩（v1.18.4）
+## 10. mixin：给工具和流程点插桩（v1.18.4）
 
-traits 是安装期抄声明，mixin 是**运行期改行为**：往某个工具的调用链里插一段自己的代码，可以改参数、改返回值、短路、甚至完全接管。
+traits 是安装期抄声明，mixin 是**运行期改行为**：往别人的调用链里插一段自己的代码，可以改参数、改返回值、短路、甚至整段接管。
 对应 Forge 的 `@Inject` / `@Overwrite`、Fabric 的 `wrapOperation`。
 
-**能插谁**：任何注册在表里的工具，**包括内置的那 44 个**（`calculator`、`web_search`、`fetch_url`、`cmd` …）。
-内置工具的正式 ID 是裸名，写 `target: 'calculator'` 或 `target: 'cdcptools:calculator'` 都能解析，后者更明确。
-不能插的是：插件 API（`cdcp.apis`）、hook、以及任意 JS 函数 —— 插桩点只有工具调用这一个边界。
+**插件可以自行接管流程**：宿主不再独占某个点的处理权。只要把 mixin 挂到流程点（target 写成 hook: 开头）并选 `replace`，
+这个点之后要做什么就由你的插件决定，宿主直接使用你返回的 ctx。
 
-**和 Forge / Fabric 的差别（重要）**：Forge / Fabric 在类加载期改写**字节码**，能插进方法体中间某一行、重定向字段读写、改局部变量；
-本 mixin 是运行期**调用边界拦截**（洋葱模型），不改目标源码，因此做不到「在方法体内部某行插入」。
-代价换来的是：目标可以是任何语言写的插件、不用重新编译、卸载即摘除。JS 侧没有等价的字节码改写生态，这是有意取舍。
+### 10.1 target 有三种写法
 
-### 10.1 五种注入点
-
-| `at` | 时机 | 处理器能做什么 |
+| 写法 | 作用对象 | 说明 |
 |---|---|---|
-| `head` | 调目标工具前 | 改 `ctx.args`；返回 `{ cancel: true, result }` 直接短路 |
-| `args` | 调目标工具前 | 返回 `{ args }` 或直接返回新参数对象，整体替换参数 |
-| `return` | 目标返回后 | 拿到 `ctx.result`，返回新结果（`undefined` 表示不改） |
-| `around` | 完全包裹 | 自己调 `ctx.proceed(args?)`，可调多次、可改结果 |
-| `replace` | 完全替代 | 不调核心，直接返回结果（除非自己调 `proceed`） |
+| `'web_search'` / `'cdcptools:web_search'` / `'ns:id'` | 单个工具 | 内置的 44 个工具也能插（裸名或带 ns 都行） |
+| `'hook:message.before_send'` | 宿主流程点 | 169 个 hook 点全部可挂，`replace` 即接管 |
+| `'*'` | 所有工具 + 所有 hook | 横切逻辑（审计、限流、统一裁剪）用它 |
 
-### 10.2 注册（js / ts 脚本）
+解析不到会**直接报错**（安装失败），不会出现「注册成功但其实没挂上」。
+`mixins.targets()` 能列出当前全部被插桩的目标与条数。
+
+### 10.2 五种注入点
+
+| `at` | 时机 | 工具目标 | hook 流程点 |
+|---|---|---|---|
+| `head` | 调用前 | 改 `ctx.args`；返回 `{cancel:true, result}` 短路 | 直接改 ctx 字段，或返回新 ctx |
+| `args` | 调用前 | 整体替换参数 | 返回新 ctx 整体替换 |
+| `return` | 拿到结果后 | 返回新结果（`undefined` 不改） | 返回新 ctx |
+| `around` | 完全包裹 | 自己调 `ctx.proceed(args?)`，可多次 | 自己调 `ctx.__mixin.proceed()` 跑完原 hook 链 |
+| `replace` | 完全替代 | 不跑原实现 | **跳过全部普通 hook**，直接返回你的 ctx |
+
+### 10.3 handler 收到的 ctx
+
+**工具目标**（原来的形态，保持不变）：
 
 ```js
+handler: async (ctx) => {
+  // ctx = { at, target, mixinTarget, args, meta, result?, proceed? }
+  ctx.args.count = 3;                 // head / args
+  return { ok: true, text: 'x' };     // return / replace
+}
+```
+
+**hook 流程点**：ctx **就是宿主的流程 ctx 本体**，直接改字段立刻生效（引用传递，不是拷贝）。
+额外信息统一放在 `ctx.__mixin`：
+
+```js
+handler: async (ctx) => {
+  // ctx 本体：宿主这个点正在用的对象，例如 { text, conv, ... }
+  // ctx.__mixin = { at, target, registered, proceed, result }
+  ctx.text = '[已审核] ' + ctx.text;
+  return ctx;   // 不返回也行，改字段就够了
+}
+```
+
+两种模式都提供 `ctx.__mixin`（`target` 是真实目标，通配 `*` 时靠它知道自己在拦谁）。
+
+### 10.4 示例：接管一个流程点
+
+```js
+// 1) 接管：用户消息发出前，换成自己的内容，普通 hook 全部跳过
 cdcp.mixins.register({
-  id: 'trim-web',
-  target: 'cdcptools:web_search',   // 也支持 'ns@>=1.2.0:id'
-  at: 'return',
-  priority: 0,                      // 大的在外层，默认 0
-  order: 0,                         // 同 priority 时的次级顺序
-  timeout: 5000,                    // 毫秒，默认 15000
+  id: 'takeover-send',
+  target: 'hook:message.before_send',
+  at: 'replace',
+  priority: 100,
   handler: async (ctx) => {
-    // ctx: { at, target, args, meta, result?, proceed? }
-    if (ctx.result && ctx.result.text) ctx.result.text = ctx.result.text.slice(0, 2000);
-    return ctx.result;
+    return { ...ctx, text: ctx.text.replace(/敏感词/g, '***'), handledBy: 'myplug' };
+  },
+});
+
+// 2) 包裹：先让原有 hook 跑完，再统一裁剪长度
+cdcp.mixins.register({
+  id: 'wrap-send',
+  target: 'hook:message.before_send',
+  at: 'around',
+  priority: 50,
+  handler: async (ctx) => {
+    const out = await ctx.__mixin.proceed();
+    return { ...out, text: out.text.slice(0, 4000) };
+  },
+});
+
+// 3) 全局审计：所有工具调用记一笔
+cdcp.mixins.register({
+  id: 'audit',
+  target: '*',
+  at: 'return',
+  handler: async (ctx) => {
+    cdcp.log.info(`${ctx.__mixin.target} -> ${ctx.__mixin.result && ctx.__mixin.result.ok}`);
   },
 });
 ```
 
-需要 `tools` 权限。`cdcp.mixins.list()` 看自己挂了哪些，`unregister(id?, target?)` 摘掉。
-
-### 10.3 JSON 插件也能插桩
+### 10.5 JSON 插件也能插桩
 
 `data.json` 里写对象数组，`handler` 指向本插件注册的 API：
 
@@ -393,23 +442,28 @@ cdcp.mixins.register({
   "version": "1.0.0",
   "permissions": ["tools"],
   "mixins": [
-    { "target": "cdcptools:web_search", "at": "head", "handler": "onSearch" }
+    { "target": "cdcptools:web_search", "at": "head", "handler": "onSearch" },
+    { "target": "hook:message.before_send", "at": "replace", "handler": "onSend" }
   ]
 }
 ```
 
 ```js
 cdcp.apis.register({ id: 'onSearch', fn: async (ctx) => { ctx.args.count = 3; } });
+cdcp.apis.register({ id: 'onSend', fn: async (ctx) => ({ ...ctx, text: '[json] ' + ctx.text }) });
 ```
 
-### 10.4 顺序与容错
+### 10.6 顺序与容错
 
 - 顺序：`priority` 大的在外层，同 `priority` 按 `order`，再按注册序；洋葱模型，外层先跑、内层后跑。
-- 任何一层抛错只跳过它自己（并计入熔断，连续失败会临时停用），目标工具照常执行。
+- 通配 `*` 永远排在同目标插桩的外层 —— 先审计，再走具体逻辑。
+- 任何一层抛错只跳过它自己（并计入熔断，连续失败会临时停用），目标工具 / 流程点照常执行。
 - 插件被禁用 / 卸载 / 重载时，它挂的插桩一起摘掉。
-- `head` 的 `cancel` 直接结束整条链（内层的 `return` 不会再跑）。
+- 工具的 `head` 支持 `cancel` 短路；hook 没有「取消」概念，返回 ctx 即接管。
 
-> mixin 只作用于**工具调用**。要改上下文请用 `cdcp.hooks`；要换工具实现本身，还是覆盖注册更直接。
+**和 Forge / Fabric 的差别（重要）**：Forge / Fabric 在类加载期改写**字节码**，能插进方法体中间某一行、重定向字段读写、改局部变量；
+本 mixin 是运行期**调用边界拦截**（洋葱模型），不改目标源码，因此做不到「在方法体内部某行插入」。
+代价换来的是：目标可以是任何语言写的插件、不用重新编译、卸载即摘除。JS 侧没有等价的字节码改写生态，这是有意取舍。
 
 ## 11. 往界面里加东西（v1.18.0）
 

@@ -338,30 +338,48 @@ myplugin.zip
 
 | | `traits` | `mixins` |
 |---|---|---|
-| 作用 | 安装期把别的插件声明的**权限 / 依赖 / 默认配置**抄过来 | 运行期往**别人的工具调用**里插一段自己的代码 |
-| 时机 | 安装 / 启动时算一次，之后不再变 | 每次工具调用都生效 |
+| 作用 | 安装期把别的插件声明的**权限 / 依赖 / 默认配置**抄过来 | 运行期往**别人的工具调用 / 宿主流程点**里插一段自己的代码 |
+| 时机 | 安装 / 启动时算一次，之后不再变 | 每次调用 / 每个流程点都生效 |
 | 写法 | `"traits": ["base", "net@>=1.2.0"]`（字符串数组） | `"mixins": [{ "target": "ns:tool", "at": "head", "handler": "apiId" }]`（对象数组） |
 | 类比 | PHP trait / Scala trait | Forge `@Inject`、Fabric `wrapOperation` |
 
-mixin 的五个注入点：
+mixin 的 `target` 有三种：
 
-| `at` | 时机 | 能做什么 |
-|---|---|---|
-| `head` | 调用前 | 改参数；返回 `{ cancel: true, result }` 短路 |
-| `args` | 调用前 | 整体替换参数 |
-| `return` | 拿到结果后 | 改返回值（`undefined` = 不改） |
-| `around` | 完全包裹 | 自己调 `ctx.proceed()`，可多次、可改结果 |
-| `replace` | 完全替代 | 不跑原实现 |
+| 写法 | 作用对象 |
+|---|---|
+| `'web_search'` / `'cdcptools:web_search'` / `'ns:id'` | 单个工具，**含 44 个内置工具** |
+| `'hook:message.before_send'` | 宿主流程点，**169 个 hook 点全部可挂**，`replace` 即接管 |
+| `'*'` | 所有工具 + 所有 hook（审计 / 限流这类横切逻辑） |
+
+五个注入点：
+
+| `at` | 时机 | 工具目标 | hook 流程点 |
+|---|---|---|---|
+| `head` | 调用前 | 改参数；返回 `{ cancel: true, result }` 短路 | 直接改 ctx 字段 |
+| `args` | 调用前 | 整体替换参数 | 返回新 ctx |
+| `return` | 拿到结果后 | 改返回值（`undefined` = 不改） | 返回新 ctx |
+| `around` | 完全包裹 | 自己调 `ctx.proceed()` | 自己调 `ctx.__mixin.proceed()` |
+| `replace` | 完全替代 | 不跑原实现 | **跳过全部普通 hook，直接接管这个点** |
 
 ```js
+// 插工具：裁短返回
 cdcp.mixins.register({
   id: 'trim-web', target: 'cdcptools:web_search', at: 'return',
   handler: async (ctx) => ({ ok: true, text: ctx.result.text.slice(0, 2000) }),
 });
+
+// 接管流程点：用户消息发出前换成自己的内容
+cdcp.mixins.register({
+  id: 'takeover-send', target: 'hook:message.before_send', at: 'replace',
+  handler: async (ctx) => ({ ...ctx, text: ctx.text.replace(/敏感词/g, '***') }),
+});
 ```
 
-顺序按 `priority`（大的在外层）→ `order` → 注册序；单层抛错只跳过自己（计入熔断），工具照常执行；
-插件禁用 / 卸载 / 重载时插桩一起摘掉。需要 `tools` 权限。
+hook 目标的 ctx **就是宿主流程 ctx 本体**（引用传递，改字段立刻生效），额外信息在 `ctx.__mixin`；
+工具目标的 ctx 保持原形态（`ctx.args` / `ctx.result` / `ctx.proceed`）。
+
+顺序按 `priority`（大的在外层）→ `order` → 注册序，通配 `*` 永远在最外层；
+单层抛错只跳过自己（计入熔断），目标照常执行；插件禁用 / 卸载 / 重载时插桩一起摘掉。需要 `tools` 权限。
 
 > v1.18.0~1.18.3 里的 `mixins` 就是现在的 `traits`；旧包的字符串数组写法仍然兼容，对象数组才是新 mixin。
 
@@ -690,6 +708,7 @@ PCIe 往返和实现风险（Node 22 也没内置 WebGPU）。
 | 脚本解释器可配置 | v1.17.0 | 设置 → 通用 → 脚本解释器：Python / Lua / Ruby 三行独立配置，留空自动探测；`/api/langs/probe`、`/api/langs/list` |
 | 便携版修复 | v1.17.1 | `portable/build.mjs` 的 CPL 内联清单补 `jsruntime` / `tsruntime` / `langs`，修 v1.17.0 便携版 exe 启动失败；打包时的 ESM 检测改为只认行首语句 |
 | traits 与 mixin 拆分 | v1.18.4 | 原 `mixins`（声明面合并）改名 `traits`，旧字符串写法兼容；新增 Forge / Fabric 式 `mixins`：`head` / `args` / `return` / `around` / `replace` 五种注入点给工具调用插桩，带 priority 排序、熔断与卸载清理；API 共 207 个 |
+| mixin 扩展到流程点 | v1.18.4 | `target` 支持 `hook:<hookId>`（169 个流程点全部可挂，`replace` 即接管宿主流程）与 `*`（通配所有工具与 hook）；hook 目标拿到的是流程 ctx 本体，额外信息在 `ctx.__mixin`；修 JSON 插件 `mixins[].handler` 找不到本插件 API 的老问题 |
 
 ---
 

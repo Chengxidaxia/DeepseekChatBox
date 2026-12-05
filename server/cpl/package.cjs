@@ -142,10 +142,16 @@ function parsePackage(fileMap, opt = {}) {
   for (const ref of [...meta.requires, ...meta.loadAfter, ...meta.loadBefore, ...meta.conflicts, ...meta.traits]) {
     if (!tryParseRef(ref, { selfNs: ns })) fail(`依赖/顺序字段里的 ID 无法解析：${ref}`);
   }
-  /* mixin 的 target 也是插件 ID 语法，先做语法校验；解析到具体工具要等注册表起来 */
+  /* mixin 的 target 有三种：工具 ID、hook:<流程点>、*（通配）。
+     工具 ID 按插件引用语法校验；hook 只校验前缀后非空，真实存在性等注册表起来再查。 */
   for (const [i, mx] of meta.mixins.entries()) {
     if (!mx.target) fail(`mixins[${i}] 缺少 target`);
-    if (!tryParseRef(String(mx.target), { selfNs: ns })) fail(`mixins[${i}] 的 target 无法解析：${mx.target}`);
+    const t = String(mx.target).trim();
+    if (t !== '*' && t.startsWith('hook:')) {
+      if (!t.slice(5).trim()) fail(`mixins[${i}] 的 hook 目标为空：${mx.target}`);
+    } else if (t !== '*' && !tryParseRef(t, { selfNs: ns })) {
+      fail(`mixins[${i}] 的 target 无法解析：${mx.target}`);
+    }
     if (mx.at !== undefined && !['head', 'args', 'return', 'around', 'replace'].includes(String(mx.at))) {
       fail(`mixins[${i}] 的 at 非法：${mx.at}（可用 head / args / return / around / replace）`);
     }

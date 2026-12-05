@@ -334,7 +334,7 @@ function createApiBridge({ cpl, plugin }) {
         for (const [target, list] of cpl.registry.mixins) {
           for (const m of list) {
             if (m.plugin !== ns) continue;
-            out.push({ id: m.id, fullId: m.fullId, target, at: m.at, priority: m.priority, order: m.order });
+            out.push({ id: m.id, fullId: m.fullId, target, kind: m.kind || 'tool', at: m.at, priority: m.priority, order: m.order });
           }
         }
         return out;
