@@ -1,6 +1,6 @@
 # Mindwave ChatBox
 
-> 当前版本 **v1.18.5**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.19.0**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -710,6 +710,8 @@ PCIe 往返和实现风险（Node 22 也没内置 WebGPU）。
 | traits 与 mixin 拆分 | v1.18.4 | 原 `mixins`（声明面合并）改名 `traits`，旧字符串写法兼容；新增 Forge / Fabric 式 `mixins`：`head` / `args` / `return` / `around` / `replace` 五种注入点给工具调用插桩，带 priority 排序、熔断与卸载清理；API 共 207 个 |
 | mixin 扩展到流程点 | v1.18.4 | `target` 支持 `hook:<hookId>`（169 个流程点全部可挂，`replace` 即接管宿主流程）与 `*`（通配所有工具与 hook）；hook 目标拿到的是流程 ctx 本体，额外信息在 `ctx.__mixin`；修 JSON 插件 `mixins[].handler` 找不到本插件 API 的老问题 |
 | 工具参数与多工具修复 | v1.18.5 | 修三处：① 工具入参是 JSON 字符串时未解析，导致所有工具都报「缺少 xxx 参数」；② 同一轮多个工具结果被挂成兄弟分支，分支链只留最后一条，下一轮必然 400 `insufficient tool messages`；③ 搜索库漏引 `fetchDoc` / `stripTags` / `decodeEntities`，三个搜索引擎全挂 |
+| 切会话不中断生成 | v1.19.0 | 切换对话只解绑视图、不再中止服务端生成：新增 `POST /api/chat/attach` 重新附着，切回或刷新后接着收增量；快照取 run 的实时累计（store 是 500ms 节流写的，直接读会缺一段）；删除会话时才真正中止 |
+| 品牌与名称 | v1.19.0 | 应用更名 **Mindwave ChatBox**；界面撤下第三方品牌图形，位置与尺寸保留（同分辨率的空白占位），排版不变；新增 `SHOW_DEEPSEEK_BRAND` 开关（默认 `false`），置 `true` 可恢复原素材与原名；exe / 压缩包 / Docker 镜像同步改名 |
 
 ---
 
