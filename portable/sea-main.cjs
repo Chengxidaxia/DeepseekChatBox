@@ -898,7 +898,7 @@ cpl.boot()
 (async () => {
   for (let port = basePort; port < basePort + 10; port++) {
     if (await isRunning(port)) {
-      console.log('DeepSeek Chatbox is already running on port ' + port + '.');
+      console.log('Mindwave ChatBox is already running on port ' + port + '.');
       console.log('URL: http://127.0.0.1:' + port + '/');
       openBrowser(port);
       setTimeout(() => process.exit(0), 800);
@@ -907,7 +907,7 @@ cpl.boot()
     try {
       await listen(port);
       console.log('==================================================');
-      console.log('  DeepSeek Chatbox ' + VERSION + (IS_SEA ? ' (portable)' : ' (source)'));
+      console.log('  Mindwave ChatBox ' + VERSION + (IS_SEA ? ' (portable)' : ' (source)'));
       console.log('  URL: http://127.0.0.1:' + port + '/');
       console.log('  Data dir: ' + store.dir);
       console.log('  Logs    : ' + seaLogger.dir + '  (full trace, kept forever; console level ' + LOG_LEVEL + ')');

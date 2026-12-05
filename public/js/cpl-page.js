@@ -9,6 +9,8 @@
  */
 import { h, toast } from './util.js';
 import { appConfirm } from './dialog.js';
+import { APP_NAME } from './version.js';
+import { pluginIcon } from './brand.js';
 
 const CLOUD_KEY = 'cpl.plugins.v1';
 
@@ -97,7 +99,7 @@ function cplBackHref() {
  * 调用方（boot）负责：已拉完 store / 已套主题与语言，然后 return。
  */
 export function mountCplStandalone() {
-  document.title = '插件 · Deepseek ChatBox';
+  document.title = '插件 · ' + APP_NAME;
   document.body.classList.add('cpl-standalone');
   const appEl = document.getElementById('app');
   if (appEl) appEl.hidden = true;
@@ -169,7 +171,7 @@ export function pluginsTab({ onChanged, back = '/' } = {}) {
   function iconSrc(p) {
     if (p.iconData) return p.iconData;
     if (p.iconUrl) return p.iconUrl;
-    if (p.builtin) return `/assets/plugin-${encodeURIComponent(p.id)}.png`;
+    if (p.builtin) return pluginIcon(p.id);
     return '';
   }
 

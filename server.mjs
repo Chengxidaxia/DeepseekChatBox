@@ -17,6 +17,7 @@ const { createCpl } = require('./server/cpl/cpl.cjs');
 const { probePython, listPythons } = require('./server/cpl/pyruntime.cjs');
 const { probeLang, listLangs, LANGS } = require('./server/cpl/langs.cjs');
 const { createSse } = require('./server/sse.cjs');
+const { BRAND_FULL, BRAND_SHORT } = require('./server/brand.cjs');
 const { createChatCore } = require('./server/chat-core.cjs');
 const { createChatRuns, visibleMessages } = require('./server/chat-run.cjs');
 const tokenizerCore = require('./server/tokenizer-core.cjs');
@@ -425,7 +426,7 @@ function ensureTls() {
       execFileSync('openssl', [
         'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1825',
         '-keyout', pemKey, '-out', pemCert,
-        '-subj', '/CN=DeepSeek ChatBox', '-addext', `subjectAltName=${san}`,
+        '-subj', '/CN=' + BRAND_FULL, '-addext', `subjectAltName=${san}`,
       ], { stdio: 'pipe', timeout: 40000 });
     } catch (e) {
       const why = String(e.stderr || e.message || '').split('\n').filter(Boolean).slice(-1)[0] || '';
@@ -442,7 +443,7 @@ function ensureTls() {
   const ps = [
     "$ErrorActionPreference='Stop'",
     `$dns=@(${names.map((x) => `'${x}'`).join(',')})`,
-    "$c=New-SelfSignedCertificate -DnsName $dns -CertStoreLocation Cert:\\\\CurrentUser\\\\My -NotAfter (Get-Date).AddYears(5) -FriendlyName 'DeepSeek ChatBox' -KeyAlgorithm RSA -KeyLength 2048",
+    `$c=New-SelfSignedCertificate -DnsName $dns -CertStoreLocation Cert:\\\\CurrentUser\\\\My -NotAfter (Get-Date).AddYears(5) -FriendlyName '${BRAND_FULL}' -KeyAlgorithm RSA -KeyLength 2048`,
     `$p=ConvertTo-SecureString -String '${PASS}' -Force -AsPlainText`,
     `Export-PfxCertificate -Cert $c -FilePath '${pfx}' -Password $p | Out-Null`,
     "$s=New-Object System.Security.Cryptography.X509Certificates.X509Store('My','CurrentUser');$s.Open('ReadWrite');$s.Remove($c);$s.Close()",
@@ -1167,7 +1168,7 @@ function probeSelf() {
 server.on('error', async (e) => {
   if (e.code === 'EADDRINUSE') {
     if (await probeSelf()) {
-      log(`端口 ${PORT} 上已经有一个 DeepSeek Chatbox 在运行，直接打开它。`);
+      log(`端口 ${PORT} 上已经有一个 ${BRAND_FULL} 在运行，直接打开它。`);
       log(`地址：${LOCAL_URL}`);
       if (OPEN_ON_START) openBrowser(LOCAL_URL);
       process.exit(0);
@@ -1185,7 +1186,7 @@ cpl.boot()
   .catch((e) => log('[cpl] 插件加载失败：' + e.message));
 
 server.listen(PORT, HOST, () => {
-  log(`DeepSeek Chatbox 运行中: ${SCHEME}://127.0.0.1:${PORT}`);
+  log(`${BRAND_FULL} 运行中: ${SCHEME}://127.0.0.1:${PORT}`);
   log(`数据目录: ${store.dir}`);
   log(`日志: ${logger.dir}（全量 trace，永久保留；窗口级别 ${LOG_LEVEL}）`);
   if (CFG.file) {

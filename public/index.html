@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Deepseek ChatBox</title>
-<meta name="description" content="基于 DeepSeek API 的本地全功能对话客户端：思考模式、联网搜索、文件解析、语音与 Markdown 渲染。">
-<!-- 图标统一用本仓库自制的中性图形（圆角方块 + 对话气泡），不含任何厂商品牌标志 -->
-<link rel="icon" href="/favicon.ico" sizes="32x32">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<title>Mindwave ChatBox</title>
+<meta name="description" content="本地优先的 AI 对话客户端：思考模式、联网搜索、文件解析、语音与 Markdown 渲染。">
+<!-- 品牌素材由 public/js/brand.js 的开关决定：默认走空白占位，开启后换成原素材 -->
+<link rel="icon" id="linkFavicon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" id="linkFaviconSvg" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" id="linkAppleIcon" href="/assets/icon-180.png">
 <meta name="theme-color" content="#4A5568">
 <!-- Inter 常规字重预加载：首屏就是界面主体文字，提前拉可避免字体切换时的跳动 -->
 <link rel="preload" href="/vendor/inter/Inter-Regular-subset.woff2" as="font" type="font/woff2" crossorigin>
@@ -79,8 +79,8 @@
   <!-- 侧栏 -->
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
-      <a class="brand" href="#" id="brand" aria-label="Deepseek ChatBox">
-        <svg class="brand-svg" viewBox="0 0 143 23" width="143" height="23" fill="none" xmlns="http://www.w3.org/2000/svg"></svg>
+      <a class="brand" href="#" id="brand" aria-label="Mindwave ChatBox">
+        <img class="brand-img" id="brandMark" alt="" width="143" height="23">
       </a>
       <div class="sidebar-actions">
         <button class="icon-btn" id="btnSearchChats" title="搜索对话" aria-label="搜索对话">
@@ -202,7 +202,7 @@
             <!-- 官方同款 mirror：隐藏的等宽文本撑高度，textarea 绝对定位铺满，避免 autoGrow 抖动 -->
             <div class="prompt-mirror" id="promptMirror" aria-hidden="true"></div>
             <div class="spectrum hidden" id="spectrum" aria-hidden="true"></div>
-            <textarea id="prompt" rows="1" placeholder="给 DeepSeek 发送消息" data-i18n-placeholder="placeholder" autocomplete="off"
+            <textarea id="prompt" rows="1" placeholder="给 Mindwave 发送消息" data-i18n-placeholder="placeholder" autocomplete="off"
                       spellcheck="false" aria-label="输入消息"></textarea>
           </div>
           <div class="input-bar">

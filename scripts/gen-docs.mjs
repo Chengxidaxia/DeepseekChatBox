@@ -84,7 +84,7 @@ function apiDoc() {
   const lines = [
     `# CPL 接口文档`,
     '',
-    `> DeepSeek ChatBox v${VERSION}（uniqueVersion \`${UV}\`）· 共 **${API_SPECS.length} 个 API**、**${HOOK_SPECS.length} 个 hook**。`,
+    `> Mindwave ChatBox v${VERSION}（uniqueVersion \`${UV}\`）· 共 **${API_SPECS.length} 个 API**、**${HOOK_SPECS.length} 个 hook**。`,
     '> 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。',
     '',
     '## 怎么调',
@@ -284,7 +284,7 @@ if (wi > 0) {
   ].join('\n');
   const wikiPages = {
     'Home.md': [
-      '# DeepSeek ChatBox Wiki',
+      '# Mindwave ChatBox Wiki',
       '',
       `基于 DeepSeek 官方 API 的本地全功能对话客户端。当前版本 **v${VERSION}**（uniqueVersion \`${UV}\`）。`,
       '',

@@ -18,6 +18,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+// 品牌开关（与 public/js/brand.js 同步）：决定内置插件图标走空白占位还是原素材
+const { ASSET_URL_DIR } = require('../brand.cjs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
@@ -1756,7 +1758,7 @@ function createCpl(opts = {}) {
       meta, methods: [], scripts: [], assets: new Map(), icon: null, fileMap: new Map(),
       /* 内置插件没有 zip，图标由 spec.icon 指向 public/assets 下的文件；
        * 不在这里硬编码 ns→文件名映射，新增内置插件只要在 spec 里写 icon。 */
-      iconUrl: spec.icon ? '/assets/' + String(spec.icon).replace(/^\/+/, '') : null,
+      iconUrl: spec.icon ? ASSET_URL_DIR + '/' + String(spec.icon).replace(/^\/+/, '') : null,
       dir: path.join(builtinDir, ns), enabled: true, status: 'enabled', error: null,
       loadedAt: Date.now(), stats: { methods: 0, scripts: 0, assets: 0, hooks: 0, langs: ['js'], builtin: true },
       api: null, builtin: spec.module, context: spec.context,

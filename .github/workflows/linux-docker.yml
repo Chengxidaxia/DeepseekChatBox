@@ -52,7 +52,7 @@ jobs:
       - name: 镜像冒烟（起容器 + 探活 + 口令拦截）
         run: |
           set -euo pipefail
-          IMG="deepseekchatbox:${{ steps.v.outputs.ver }}-x64"
+          IMG="mindwavechatbox:${{ steps.v.outputs.ver }}-x64"
           docker run -d --name cb-smoke -p 17399:17321 "$IMG"
           code=000
           for i in $(seq 1 30); do
@@ -77,8 +77,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "${{ steps.v.outputs.tag }}" \
-            DeepSeekChatBox-Linux-x64-green.tar.gz \
-            DeepSeekChatBox-Linux-x64-docker.tar.gz --clobber
+            MindwaveChatBox-Linux-x64-green.tar.gz \
+            MindwaveChatBox-Linux-x64-docker.tar.gz --clobber
           gh release view "${{ steps.v.outputs.tag }}" --json assets \
             -q '.assets[] | "\(.name) \(.size)"'
 

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { BRAND_FULL } = require('./brand.cjs');
 
 const COOKIE = 'dsbox_lan';
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 天
@@ -81,7 +82,7 @@ function createLan({ dataDir, log }) {
   const loginPage = (bad) => `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>需要口令 · DeepSeek Chatbox</title>
+<title>需要口令 · ${BRAND_FULL}</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;
@@ -104,7 +105,7 @@ function createLan({ dataDir, log }) {
 <body>
   <div class="card">
     <h1>需要访问口令</h1>
-    <p>这台机器上的 DeepSeek Chatbox 只对持有口令的设备开放。<br>
+    <p>这台机器上的 ${BRAND_FULL} 只对持有口令的设备开放。<br>
        口令在<strong>电脑端的程序窗口</strong>里，形如 <code>a1b2c3d4e5f6</code>。</p>
     <input id="k" inputmode="latin" autocapitalize="off" autocorrect="off" spellcheck="false"
            placeholder="粘贴或输入 12 位口令" autofocus>

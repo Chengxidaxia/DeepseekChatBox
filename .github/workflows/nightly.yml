@@ -98,16 +98,16 @@ jobs:
           "SHORT=$short" >> $env:GITHUB_ENV
 
           # 便携版：exe + 使用说明（若有）
-          Compress-Archive -Path portable/dist/* -DestinationPath DeepSeekChatBox-Windows-x64-portable.zip -Force
+          Compress-Archive -Path portable/dist/* -DestinationPath MindwaveChatBox-Windows-x64-portable.zip -Force
 
           # 绿色版：源码 + 当前 node.exe
-          $green = "green/DeepSeekChatBox"
+          $green = "green/MindwaveChatBox"
           New-Item -ItemType Directory -Force -Path $green | Out-Null
           Copy-Item -Recurse -Force server, public -Destination $green
           Copy-Item -Force server.mjs, package.json, README.md, 启动.bat -Destination $green
           $nodeExe = node -p "process.execPath"
           Copy-Item -Force $nodeExe "$green/node.exe"
-          Compress-Archive -Path $green -DestinationPath DeepSeekChatBox-Windows-x64-green.zip -Force
+          Compress-Archive -Path $green -DestinationPath MindwaveChatBox-Windows-x64-green.zip -Force
 
           Get-ChildItem *.zip | ForEach-Object {
             "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB)
@@ -117,10 +117,10 @@ jobs:
         if: steps.changed.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: DeepSeekChatBox-nightly-${{ steps.ver.outputs.nightly }}
+          name: MindwaveChatBox-nightly-${{ steps.ver.outputs.nightly }}
           path: |
-            DeepSeekChatBox-Windows-x64-portable.zip
-            DeepSeekChatBox-Windows-x64-green.zip
+            MindwaveChatBox-Windows-x64-portable.zip
+            MindwaveChatBox-Windows-x64-green.zip
           retention-days: 90
           if-no-files-found: error
 
@@ -153,7 +153,7 @@ jobs:
           # 记录本次构建的提交与版本，供下次比对
           @{ sha = $env:GITHUB_SHA; at = "$stamp UTC"; run = $env:GITHUB_RUN_NUMBER; nightly = "${{ steps.ver.outputs.nightly }}" } |
             ConvertTo-Json -Compress | Set-Content nightly-meta.json -Encoding utf8
-          gh release upload nightly DeepSeekChatBox-Windows-x64-portable.zip DeepSeekChatBox-Windows-x64-green.zip nightly-meta.json --clobber
+          gh release upload nightly MindwaveChatBox-Windows-x64-portable.zip MindwaveChatBox-Windows-x64-green.zip nightly-meta.json --clobber
 
       - name: Skipped summary
         if: steps.changed.outputs.skip == 'true'

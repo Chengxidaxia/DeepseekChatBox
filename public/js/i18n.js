@@ -1,4 +1,5 @@
 /* 界面文案（中 / 英） */
+import { BRAND_SHORT, BRAND_FULL } from './brand.js';
 const dict = {
   zh: {
     newChat: '开启新对话',
@@ -11,7 +12,7 @@ const dict = {
     searchPlaceholder: '搜索对话',
     welcome: '你好，我能帮什么忙吗？',
     welcomeBack: '欢迎回来，随时开始吧',
-    placeholder: '给 DeepSeek 发送消息',
+    placeholder: `给 ${BRAND_SHORT} 发送消息`,
     send: '发送',
     stopGen: '停止生成',
     thinking: '正在深度思考…',
@@ -60,9 +61,9 @@ const dict = {
     tabData: '数据',
     tabPlugins: '插件',
     tabAbout: '关于',
-    aboutTitle: 'DeepSeek ChatBox',
+    aboutTitle: BRAND_FULL,
     aboutVersion: '版本',
-    aboutDesc: '本地优先的 DeepSeek 聊天客户端：分支对话、42 个内置工具按需加载、联网搜索、子智能体、附件与语音输入。数据默认保存在本机，API Key 不经过第三方服务器。',
+    aboutDesc: `本地优先的 ${BRAND_SHORT} 聊天客户端：分支对话、42 个内置工具按需加载、联网搜索、子智能体、附件与语音输入。数据默认保存在本机，API Key 不经过第三方服务器。`,
     aboutRepo: '项目仓库',
     aboutReleases: '更新日志',
     aboutBuild: '构建',
@@ -177,7 +178,7 @@ const dict = {
     searchPlaceholder: 'Search chats',
     welcome: 'Hi, what can I help with?',
     welcomeBack: 'Welcome back, start anywhere',
-    placeholder: 'Message DeepSeek',
+    placeholder: `Message ${BRAND_SHORT}`,
     send: 'Send',
     stopGen: 'Stop',
     thinking: 'Thinking…',
@@ -226,9 +227,9 @@ const dict = {
     tabData: 'Data',
     tabPlugins: 'Plugins',
     tabAbout: 'About',
-    aboutTitle: 'DeepSeek ChatBox',
+    aboutTitle: BRAND_FULL,
     aboutVersion: 'Version',
-    aboutDesc: 'A local-first DeepSeek chat client: branched conversations, 42 on-demand tools, web search, sub-agents, attachments and voice input. Data stays on your machine and your API key never touches a third party.',
+    aboutDesc: `A local-first ${BRAND_SHORT} chat client: branched conversations, 42 on-demand tools, web search, sub-agents, attachments and voice input. Data stays on your machine and your API key never touches a third party.`,
     aboutRepo: 'Repository',
     aboutReleases: 'Release notes',
     aboutBuild: 'Build',

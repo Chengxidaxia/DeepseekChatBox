@@ -1,7 +1,10 @@
 /* 应用元信息。
  * 版本号不在前端硬编码：服务端 package.json 是唯一真源，
- * 运行时通过 GET /api/version 读取（见 loadAppVersion）。 */
-export const APP_NAME = 'DeepSeek ChatBox';
+ * 运行时通过 GET /api/version 读取（见 loadAppVersion）。
+ * 应用名不在前端硬编码：统一由 brand.js 的品牌开关决定。 */
+import { BRAND_FULL } from './brand.js';
+
+export const APP_NAME = BRAND_FULL;
 export const APP_REPO = 'https://github.com/Chengxidaxia/DeepseekChatBox';
 export const APP_RELEASES = 'https://github.com/Chengxidaxia/DeepseekChatBox/releases/latest';
 

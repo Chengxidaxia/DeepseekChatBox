@@ -155,7 +155,7 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
 
   let pageEl = null;
   if (standalone) {
-    document.title = t('settings') + ' · Deepseek ChatBox';
+    document.title = t('settings') + ' · ' + APP_NAME;
     document.body.classList.add('settings-standalone');
     const appEl = document.getElementById('app');
     if (appEl) appEl.hidden = true;
@@ -228,7 +228,7 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
     const url = tabUrlFor(id);
     try { if (url !== location.pathname + location.search + location.hash) history.replaceState(history.state, '', url); } catch { /* file:// 等环境忽略 */ }
     const label = t(TAB_LABEL[id] || 'settings');
-    document.title = label + ' · Deepseek ChatBox';
+    document.title = label + ' · ' + APP_NAME;
   }
 
   function generalTab() {

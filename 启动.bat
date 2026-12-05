@@ -21,7 +21,7 @@ if not defined NODE_EXE (
 )
 
 echo ==================================================
-echo   DeepSeek Chatbox
+echo   Mindwave ChatBox
 echo   Desktop : http://127.0.0.1:17321
 echo   Phone   : open the LAN line printed below
 echo   Stop    : close this window or press Ctrl+C

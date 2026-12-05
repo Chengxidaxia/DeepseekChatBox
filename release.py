@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DeepSeek ChatBox 一键发版
+"""Mindwave ChatBox 一键发版
 
 流程：升版本号 → 重建便携 exe → 打两个 zip → 打 Linux 绿色版 tar.gz → 建镜像 tar.gz
       → 提交 & 打 tag → 推送 → 建 GitHub Release（资产名统一 名称-系统-架构-版.后缀）
@@ -34,8 +34,8 @@ import urllib.request
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-GREEN = os.path.join(ROOT, '.build', 'green', 'DeepSeekChatBox')
-PORTABLE_EXE = os.path.join(ROOT, 'portable', 'dist', 'DeepSeekChatBox.exe')
+GREEN = os.path.join(ROOT, '.build', 'green', 'MindwaveChatBox')
+PORTABLE_EXE = os.path.join(ROOT, 'portable', 'dist', 'MindwaveChatBox.exe')
 PORTABLE_MANUAL = os.path.join(ROOT, 'portable', 'dist', '使用说明.txt')
 GREEN_MANUAL = os.path.join(GREEN, '使用说明.txt')
 
@@ -43,9 +43,9 @@ GREEN_MANUAL = os.path.join(GREEN, '使用说明.txt')
 # 产物命名：名称-系统-架构-版.后缀
 # 「版」是版别（portable / green / docker），**不是版本号**；版本号只出现在
 # tag、Release 标题和程序内部。三格全用 ASCII —— 中文名会被 gh CLI 在 Windows
-# 上吞掉（变成 DeepSeekChatBox-Windows-x64-.zip，两个包还会互相覆盖）。
+# 上吞掉（变成 MindwaveChatBox-Windows-x64-.zip，两个包还会互相覆盖）。
 # ---------------------------------------------------------------------------
-NAME = 'DeepSeekChatBox'
+NAME = 'MindwaveChatBox'
 
 
 def asset(system: str, arch: str, edition: str, ext: str) -> str:
@@ -231,7 +231,7 @@ def sync_green() -> None:
         print(WARN, '绿色版说明取自便携版（内容会提到 exe，注意）')
 
     with zipfile.ZipFile(ZIP_PORTABLE, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        zf.write(PORTABLE_EXE, 'DeepSeekChatBox.exe')
+        zf.write(PORTABLE_EXE, 'MindwaveChatBox.exe')
         if os.path.exists(PORTABLE_MANUAL):
             zf.write(PORTABLE_MANUAL, '使用说明.txt')
 
@@ -246,7 +246,7 @@ def sync_green() -> None:
                 files.append(rel)
     with zipfile.ZipFile(ZIP_GREEN, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for rel in files:
-            zf.write(os.path.join(GREEN, rel), 'DeepSeekChatBox/' + rel)
+            zf.write(os.path.join(GREEN, rel), 'MindwaveChatBox/' + rel)
 
     for z, n in ((ZIP_PORTABLE, len(zipfile.ZipFile(ZIP_PORTABLE).namelist())),
                  (ZIP_GREEN, len(zipfile.ZipFile(ZIP_GREEN).namelist()))):
@@ -261,7 +261,7 @@ NODE_CACHE = os.path.join(ROOT, '.build', 'node-cache')
 LINUX_STAGE = os.path.join(ROOT, '.build', 'linux')
 LINUX_TAR_MTIME = 1735689600  # 2025-01-01，固定时间戳让产物可复现
 
-LINUX_MANUAL = """DeepSeek ChatBox Linux 绿色版
+LINUX_MANUAL = """Mindwave ChatBox Linux 绿色版
 ==================================================
 
 【怎么用】
@@ -461,7 +461,7 @@ def git_release(ver: str, title: str, message: str) -> str:
 # --------------------------------------------------------------------------- #
 # 5. 容器版（镜像构建 + docker save；daemon 不在就交给 CI）
 # --------------------------------------------------------------------------- #
-DOCKER_IMAGE = 'deepseekchatbox'
+DOCKER_IMAGE = 'mindwavechatbox'
 DOCKER_PLATFORM = {'x64': 'linux/amd64'}
 
 
@@ -500,7 +500,7 @@ def default_notes(ver: str) -> str:
     log = sh(['git', 'log', '--no-merges', '--pretty=- %s', rng], check=False).stdout.strip()
     if not log:
         log = '- （本次改动）'
-    return (f'## DeepSeek ChatBox v{ver}\n\n### 本次改动\n\n{log}\n\n'
+    return (f'## Mindwave ChatBox v{ver}\n\n### 本次改动\n\n{log}\n\n'
             '### 升级\n\n覆盖程序即可，`data/` 目录向后兼容。\n')
 
 

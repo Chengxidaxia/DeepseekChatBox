@@ -1,4 +1,4 @@
-# DeepSeek Chatbox — Linux / Docker 镜像
+# Mindwave ChatBox — Linux / Docker 镜像
 #
 # 只依赖 Node 22，不需要编译；数据和配置都挂出来，容器随时可删。
 #   docker build -t deepseek-chatbox .

@@ -30,7 +30,7 @@ const H_PROMPT = pickHook('context.system_prompt', HOOK_SPECS[0][0]);
 export function pluginDoc() {
   return `# CPL 插件开发指南
 
-> 适用于 DeepSeek ChatBox **v${VERSION}**（uniqueVersion \`${UV}\`）。
+> 适用于 Mindwave ChatBox **v${VERSION}**（uniqueVersion \`${UV}\`）。
 > CPL（ChatBox Plugin Loader）是内置的扩展加载器，插件以 **zip** 安装，可启停、卸载、热重载。
 > 一共六种写法：**json**（\`contents/\`）、**js** / **ts** / **py** / **lua** / **ruby**（\`scripts/\`，后四种可调 \`cdcp\`）。
 

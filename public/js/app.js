@@ -21,6 +21,9 @@ import { isCplRoute, mountCplStandalone } from './cpl-page.js';
 import { openScopeSettings } from './scope.js';
 import { appPrompt, appConfirm } from './dialog.js';
 import { normalizeConv, visibleMessages, chainTail, messageVersions, appendBranch, selectVersion, cutAfter } from './branches.js';
+import {
+  BRAND_FULL, BRAND_SHORT, wordmarkSrc, whaleSrc, faviconIco, faviconSvg, appleTouchIcon,
+} from './brand.js';
 import { loadPluginUi, panelNodes } from './plugin-ui.js';
 import { convFromEditRoute, renderContextEditor } from './context-edit.js';
 
@@ -502,14 +505,14 @@ function bulkExportSelected() {
   if (!set?.size) return;
   const convs = [...set].map((id) => getConversation(id)).filter(Boolean);
   if (convs.length === 1) { exportConversation(convs[0].id); return; }
-  const lines = [`# DeepSeek Chatbox 对话导出`, '', `> 导出时间：${new Date().toLocaleString()}　共 ${convs.length} 个对话`, ''];
+  const lines = [`# ${BRAND_FULL} 对话导出`, '', `> 导出时间：${new Date().toLocaleString()}　共 ${convs.length} 个对话`, ''];
   for (const c of convs) {
     lines.push(`---`, '', `# ${convTitle(c)}`, '');
     for (const m of c.messages) {
       if (m.role === 'user') {
         lines.push('## 你', '', m.content || '', '');
       } else {
-        lines.push('## DeepSeek', '');
+        lines.push('## ' + BRAND_SHORT, '');
         if (m.reasoning) lines.push('<details><summary>思考过程</summary>', '', m.reasoning, '', '</details>', '');
         lines.push(m.content || '', '');
       }
@@ -572,7 +575,22 @@ function currentConversation() {
   return state.currentId ? getConversation(state.currentId) : null;
 }
 
-const APP_TITLE = 'Deepseek ChatBox';
+const APP_TITLE = BRAND_FULL;
+
+/**
+ * 按品牌开关设置侧栏字标与应用图标。
+ * 默认（开关关闭）指向仓库里的空白占位素材；开启后换成原品牌素材。
+ */
+function applyBrandAssets() {
+  const set = (id, attr, val) => {
+    const n = document.getElementById(id);
+    if (n) n[attr] = val;
+  };
+  set('brandMark', 'src', wordmarkSrc());
+  set('linkFavicon', 'href', faviconIco());
+  set('linkFaviconSvg', 'href', faviconSvg());
+  set('linkAppleIcon', 'href', appleTouchIcon());
+}
 /** 顶栏左端显示当前会话标题（官方 chat 的做法）；欢迎页没有标题就留空 */
 function syncTopbarTitle(conv) {
   if (!els.topbarTitle) return;
@@ -764,8 +782,8 @@ function welcomeView() {
     if (extra.length) wrap.append(...extra);
   });
   const title = h('div', { class: 'welcome-title' }, [
-    // 图形位保留原来的 27x23 占位，内容已置空（不放任何厂商图形）
-    h('svg', { class: 'whale', viewBox: '0 0 27 23', html: '' }),
+    // 图形位保留原来的 27x23 尺寸；开关开启时换成原素材，默认是空白占位
+    h('img', { class: 'whale', src: whaleSrc(), alt: '', width: 27, height: 23 }),
     h('span', { text: state.currentId ? t('welcome') : t('welcomeBack') }),
   ]);
   wrap.append(title);
@@ -3148,7 +3166,7 @@ function exportConversation(id) {
       lines.push('## 你', '', m.content || '', '');
       if (m.attachments?.length) lines.push(`_附件：${m.attachments.map((a) => a.name).join('、')}_`, '');
     } else {
-      lines.push('## DeepSeek', '');
+      lines.push('## ' + BRAND_SHORT, '');
       if (m.reasoning) lines.push('<details><summary>思考过程</summary>', '', m.reasoning, '', '</details>', '');
       lines.push(m.content || '', '');
     }
@@ -3572,6 +3590,7 @@ async function boot() {
   renderSidebar();
   renderChat();
   syncRoute();              // 首屏规范地址栏：欢迎页=根路径；有会话=/a/chat/s/<uuid>
+  applyBrandAssets();       // 品牌素材按 SHOW_DEEPSEEK_BRAND 决定（默认空白占位）
   autoGrow();
   updateComposerState();
   // 刷新页面后服务端 run 可能还在跑（断连不中止），重新附着接着看

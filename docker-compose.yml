@@ -1,7 +1,7 @@
 services:
   chatbox:
     build: .
-    image: deepseekchatbox:latest
+    image: mindwavechatbox:latest
     container_name: deepseek-chatbox
     restart: unless-stopped
     ports:

@@ -1,4 +1,4 @@
-# DeepSeek Chatbox
+# Mindwave ChatBox
 
 > 当前版本 **v1.18.5**（版本号与唯一版本号规则见 §9）
 
