@@ -399,9 +399,14 @@ function createCpl(opts = {}) {
   function wrapMixinLayer(m, inner, callMeta, mode = 'tool') {
     const isHook = mode === 'hook';
     const realTarget = callMeta.actualTarget || m.target;
+    /* 插件常写 { ...ctx } 返回，会把内部标记一起复制出来，出栈前统一摘掉 */
+    const strip = (out) => {
+      if (out && typeof out === 'object' && !Array.isArray(out)) delete out.__mixin;
+      return out;
+    };
     const norm = isHook
-      ? (out) => (out && typeof out === 'object' && !Array.isArray(out) ? out : undefined)
-      : normalizeToolOut;
+      ? (out) => (out && typeof out === 'object' && !Array.isArray(out) ? strip(out) : undefined)
+      : (out) => strip(normalizeToolOut(out));
 
     const call = async (args, extra = {}) => {
       let ctx;
