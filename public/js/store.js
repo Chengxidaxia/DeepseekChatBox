@@ -175,6 +175,64 @@ export function hasApiKey() {
   return Boolean(settings.hasKey);
 }
 
+/* ---------------------- 本地快照缓存（离线兜底） ----------------------
+ * 只做一件事：/api/store 拉不到时（服务重启中、端口被占、机器太忙超时），
+ * 用上一份成功快照把界面撑起来，而不是甩一句「无法连接本地服务」。
+ * **绝不回写**：缓存只读不写回服务端，避免用旧数据盖掉服务端的新消息。
+ */
+const CACHE_DB = 'dsbox-cache';
+const CACHE_STORE = 'snap';
+let offlineMode = false;
+
+export function isOfflineMode() { return offlineMode; }
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('no indexedDB'));
+    const req = indexedDB.open(CACHE_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(CACHE_STORE)) db.createObjectStore(CACHE_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('idb open failed'));
+  });
+}
+
+function cacheWrite(snap) {
+  try {
+    if (!snap || !Array.isArray(snap.conversations)) return;
+    const payload = {
+      at: Date.now(),
+      conversations: snap.conversations,
+      settings: snap.settings || null,
+      groups: snap.groups || [],
+      ui: snap.ui || null,
+      dataDir: snap.dataDir || '',
+    };
+    void idbOpen()
+      .then((db) => new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE, 'readwrite');
+        tx.objectStore(CACHE_STORE).put(payload, 'latest');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      }))
+      .then(() => {})
+      .catch(() => {});
+  } catch {}
+}
+
+function cacheRead() {
+  return idbOpen()
+    .then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(CACHE_STORE, 'readonly');
+      const r = tx.objectStore(CACHE_STORE).get('latest');
+      r.onsuccess = () => resolve(r.result || null);
+      r.onerror = () => reject(r.error);
+    }))
+    .catch(() => null);
+}
+
 /** 启动时调用：拉全量状态，必要时从旧版 localStorage 迁移一次 */
 export async function initStore() {
   let legacy = null;
@@ -191,7 +249,24 @@ export async function initStore() {
     }
   } catch {}
 
-  const snap = await req('/api/store');
+  let snap;
+  try {
+    snap = await req('/api/store');
+  } catch (e) {
+    // 服务没应答：用上一份本地快照把界面撑起来（只读，绝不回写）
+    const cached = await cacheRead();
+    if (!cached || !Array.isArray(cached.conversations)) throw e;
+    offlineMode = true;
+    applySettings(cached.settings || {});
+    applyUi(cached.ui || {});
+    convs = cached.conversations;
+    groups = Array.isArray(cached.groups) ? cached.groups : [];
+    meta.dataDir = cached.dataDir || '';
+    meta.storage = 'cache';
+    meta.loaded = true;
+    console.warn('[store] 服务不可用，改用本地快照（' + new Date(cached.at).toLocaleString() + '）');
+    return { ...cached, offline: true };
+  }
   applySettings(snap.settings);
   applyUi(snap.ui);
   convs = Array.isArray(snap.conversations) ? snap.conversations : [];
@@ -199,6 +274,7 @@ export async function initStore() {
   meta.dataDir = snap.dataDir || '';
   meta.storage = snap.storage || 'server';
   meta.loaded = true;
+  cacheWrite(snap);
 
   if (legacy && (legacy.conversations?.length || legacy.settings?.apiKey || legacy.settings?.model)) {
     try {
@@ -315,6 +391,7 @@ function flushConversations() {
     headers: jsonHeaders,
     body: JSON.stringify({ mode: 'replace', conversations: convs }),
   })
+    .then(() => cacheWrite({ conversations: convs, settings, groups, ui }))
     .catch((e) => console.warn('保存对话失败：', e.message))
     .finally(() => {
       convInFlight = false;

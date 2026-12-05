@@ -6,7 +6,7 @@ import {
   searchConversations, initStore, hasApiKey, uploadAttachment, attachmentUrl, flushNow,
   allGroups, getGroup, createGroup, updateGroup, deleteGroup, moveConversationToGroup,
   effectiveSettings, capabilitySettings, hasCustomScope, isPeakNow, isPeakAt,
-  exportAllData, refreshConversation, pushConversation,
+  exportAllData, refreshConversation, pushConversation, isOfflineMode,
 } from './store.js';
 import { setLang, applyStatic, t, getLang } from './i18n.js';
 import { welcomeSamples } from './prompts.js';
@@ -31,6 +31,8 @@ const state = {
   busy: false,         // 整个 runStream 生命周期：含工具执行；按钮形态与发送守卫只看它
   stopped: false,      // 用户点了停止：工具轮/工具执行循环据此尽早退出
   followBottom: true,  // 是否跟随输出滚动：用户手动上翻时置 false
+  renderConvId: null,  // 当前渲染窗口属于哪个会话
+  renderLimit: 0,      // 窗口内渲染多少条消息（从尾部算），0 = 用默认值
   controller: null,
   attachments: [],
   models: cachedModels(),
@@ -612,16 +614,32 @@ function ensureConversation() {
   return c;
 }
 
+/** 一次渲染多少条消息（从尾部算）。长会话全量建 DOM 一次要 500ms 以上，必须截断 */
+const RENDER_TAIL = 120;
+const RENDER_GROW = 120;
+
 function renderChat() {
   const conv = currentConversation();
   syncTopbarTitle(conv);
   els.viewInner.replaceChildren();
-  const list = conv ? visibleMessages(conv) : [];
   updateCtxChip();
-  if (!conv || !list.length) {
+  const all = conv ? visibleMessages(conv) : [];
+  if (!conv || !all.length) {
     els.viewInner.append(welcomeView());
     return;
   }
+  // 换会话时复位窗口
+  if (state.renderConvId !== conv.id) {
+    state.renderConvId = conv.id;
+    state.renderLimit = RENDER_TAIL;
+  }
+  const limit = state.renderLimit || RENDER_TAIL;
+  let start = Math.max(0, all.length - limit);
+  // 别从工具轮中间切：往前退到最近的 user 消息，否则顶上会露半截工具卡片
+  while (start > 0 && all[start].role !== 'user') start--;
+  const list = start > 0 ? all.slice(start) : all;
+  const hidden = all.length - list.length;
+  if (hidden > 0) els.viewInner.append(earlierBar(hidden));
   const versions = messageVersions(conv);
   // 先规划：连续「纯工具」往返连同紧随其后的收尾正文合并成一条助手消息
   //（官方风格：工具调用、思考、正文在同一条回答里，用量也只显示一行）
@@ -651,6 +669,58 @@ function renderChat() {
   }
   requestAnimationFrame(() => scrollToBottom());
   hydrateMermaid(els.viewInner).then(() => requestAnimationFrame(() => scrollToBottom()));
+}
+
+/** 顶部「显示更早」按钮 */
+function earlierBar(hidden) {
+  const bar = h('button', { class: 'load-earlier', type: 'button', text: `显示更早的 ${hidden} 条消息` });
+  bar.addEventListener('click', () => {
+    state.renderLimit = (state.renderLimit || RENDER_TAIL) + RENDER_GROW;
+    growRenderWindow();
+  });
+  return bar;
+}
+
+/** 扩大渲染窗口并保持视口位置不跳（往上贴住原来那条） */
+function growRenderWindow() {
+  const view = els.chatView;
+  if (!view) return;
+  const prevH = view.scrollHeight;
+  const prevT = view.scrollTop;
+  state.followBottom = false;
+  renderChat();
+  requestAnimationFrame(() => {
+    view.scrollTop = prevT + (view.scrollHeight - prevH);
+  });
+}
+
+/** 还有更早的消息没渲染 */
+function hasHiddenEarlier() {
+  const conv = currentConversation();
+  if (!conv) return false;
+  const all = visibleMessages(conv);
+  const limit = state.renderLimit || RENDER_TAIL;
+  return all.length > limit;
+}
+
+/**
+ * 增量追加一条消息气泡（省掉整页重建）。
+ * 只有「确实能独立成一条气泡」时才返回 true；合并进工具轮、焊接收尾正文这类
+ * 需要看上下文的，一律返回 false 让调用方走 renderChat。
+ */
+function appendMessageNode(m) {
+  const conv = currentConversation();
+  if (!conv || !m) return false;
+  if (m.role === 'tool' || isToolOnlyMessage(m)) return false;
+  if (!els.viewInner.querySelector('.msg')) return false;   // 欢迎页
+  const list = visibleMessages(conv);
+  if (list[list.length - 1] !== m) return false;            // 必须是链尾
+  const prev = list[list.length - 2];
+  if (!prev || prev.role !== 'user') return false;          // 上一轮工具收尾正文要合并
+  const node = messageView(m, messageVersions(conv));
+  if (!node) return false;
+  els.viewInner.append(node);
+  return true;
 }
 
 function welcomeView() {
@@ -1236,21 +1306,66 @@ const CTX_SEGS = [
   ['toolsDynamic', '后加载工具', 'seg-tools-dynamic'],
 ];
 
-/* 服务端按「真正会发出去的请求」量 token；这里只做缓存与节流。
- * 面板是同步渲染的，所以先给粗估、测量回来后重绘一次。 */
-const measureCache = new Map();   // convId -> { seg, at }
+/* 服务端按「真正会发出去的请求」量 token；这里做缓存与节流。
+ *
+ * 两段式：先拿字符粗估（服务端 15ms 左右），立刻有数字可看；
+ * 再在后台请求精确值（服务端分词线程池，真 BPE，不占主线程、结果按内容落盘缓存），
+ * 回来就覆盖粗估。精确值同时写一份到 sessionStorage —— 刷新页面还能秒出。
+ */
+const measureCache = new Map();   // convId -> { seg, at, exact, sig }
 const measureBusy = new Set();
+const MEASURE_LS = 'dsbox.measure.v1';
+
+/** 会话指纹：只用来判断「这份精确值还能不能复用」 */
+function measureSig(conv) {
+  const ms = conv && conv.messages ? conv.messages : [];
+  const last = ms.length ? ms[ms.length - 1] : null;
+  return [ms.length, conv && conv.updatedAt, last ? last.id : ''].join('|');
+}
+
+function readMeasureStore() {
+  try { return JSON.parse(sessionStorage.getItem(MEASURE_LS) || '{}') || {}; } catch { return {}; }
+}
+
+function saveMeasure(convId, rec) {
+  try {
+    const all = readMeasureStore();
+    all[convId] = rec;
+    // 只留最近 30 条，别把 sessionStorage 塞满
+    const keys = Object.keys(all);
+    if (keys.length > 30) for (const k of keys.slice(0, keys.length - 30)) delete all[k];
+    sessionStorage.setItem(MEASURE_LS, JSON.stringify(all));
+  } catch {}
+}
+
+function seedMeasureFromStore(conv) {
+  if (!conv) return;
+  const all = readMeasureStore();
+  const rec = all[conv.id];
+  if (!rec || !rec.seg) return;
+  if (rec.sig === measureSig(conv) && !measureCache.has(conv.id)) measureCache.set(conv.id, rec);
+}
 
 function pingMeasure(conv) {
   if (!conv || measureBusy.has(conv.id)) return;
-  const old = measureCache.get(conv.id);
-  if (old && Date.now() - old.at < 5000) return;
+  const cached = measureCache.get(conv.id);
+  const sig = measureSig(conv);
+  if (cached && cached.exact && cached.sig === sig && Date.now() - cached.at < 5000) return;
+  if (cached && !cached.exact && Date.now() - cached.at < 1200 && cached.sig === sig) return;
   measureBusy.add(conv.id);
-  measureChat(conv.id, {})
-    .then((r) => {
-      if (r && r.seg) measureCache.set(conv.id, { seg: r.seg, at: Date.now() });
-      setTimeout(() => updateCtxChip(true), 0);
-    })
+  const done = (r, exact) => {
+    if (r && r.seg) {
+      const rec = { seg: r.seg, at: Date.now(), exact, sig };
+      measureCache.set(conv.id, rec);
+      if (exact) saveMeasure(conv.id, rec);
+    }
+    setTimeout(() => updateCtxChip(true), 0);
+  };
+  measureChat(conv.id, {}, { exact: false })
+    .then((r) => { if (!(measureCache.get(conv.id) || {}).exact) done(r, false); })
+    .catch(() => {})
+    .then(() => measureChat(conv.id, {}, { exact: true }))
+    .then((r) => done(r, true))
     .catch(() => {})
     .finally(() => measureBusy.delete(conv.id));
 }
@@ -1287,6 +1402,7 @@ function convUsage() {
     }
   }
   let seg;
+  if (conv && !measureCache.has(conv.id)) seedMeasureFromStore(conv);
   const cached = conv ? measureCache.get(conv.id) : null;
   if (cached) {
     seg = cached.seg;
@@ -1684,6 +1800,13 @@ function updateComposerState() {
   els.modelName.textContent = modelInfo(e.model).name || e.model;
   els.mockBadge.classList.toggle('hidden', !settings.mock);
   els.streamBadge.classList.toggle('hidden', !state.busy);
+  // 离线（服务没应答，用的是本地快照）时优先显示离线标记，别被「未配置 Key」盖掉
+  if (isOfflineMode()) {
+    els.keyHint.textContent = '离线';
+    els.prompt.disabled = true;
+    els.send.disabled = true;
+    return;
+  }
   els.keyHint.textContent = hasApiKey() ? '' : (settings.mock ? '演示' : t('noKeyBalance'));
 }
 
@@ -1725,24 +1848,27 @@ function applyChatEvent(event, data, ctx) {
         const parentId = pid && msgById(conv, pid) ? pid : (chainTail(conv)?.id ?? null);
         appendBranch(conv, parentId, [data.userMessage]);
         conv.updatedAt = Date.now();
+        // 只有真补插了才需要重建；平常这条已经在 DOM 里，重建纯属浪费
+        if (!appendMessageNode(data.userMessage)) renderChat();
+        scrollToBottom(true);
       }
-      renderChat();
-      scrollToBottom(true);
       break;
     }
     case 'round.start': {
       const id = data.assistantId;
       let m = msgById(conv, id);
+      let created = false;
       if (!m) {
         m = {
           id, role: 'assistant', content: '', reasoning: '', annotations: [],
           serverToolCalls: [], createdAt: Date.now(), streaming: true, model: eff().model,
         };
         appendBranch(conv, chainTail(conv)?.id ?? null, [m]);
+        created = true;
       }
       m.streaming = true;
       ctx.assistant = m;
-      renderChat();
+      if (!created || !appendMessageNode(m)) renderChat();
       scrollToBottom(true);
       break;
     }
@@ -1982,7 +2108,7 @@ async function sendMessage({ continueMode = false, prefix = '' } = {}) {
   appendBranch(conv, chainTail(conv)?.id ?? null, [userMsg]);
   conv.updatedAt = Date.now();
   renderSidebar();
-  renderChat();
+  if (!appendMessageNode(userMsg)) renderChat();
   scrollToBottom(true);
 
   await startRun({ conv, mode: 'send', input: { text, attachments, clientId: userMsg.id } });
@@ -2155,6 +2281,13 @@ const STICK_ENTER = 24;
 const STICK_LEAVE = 120;
 function wireStickToBottom() {
   els.chatView.addEventListener('scroll', () => {
+    // 滚到顶自动补更早的消息（往上翻看历史时不用点按钮）
+    if (els.chatView.scrollTop < 48 && hasHiddenEarlier() && !state._growing) {
+      state._growing = true;
+      setTimeout(() => { state._growing = false; }, 200);
+      state.renderLimit = (state.renderLimit || RENDER_TAIL) + RENDER_GROW;
+      growRenderWindow();
+    }
     const view = els.chatView;
     const dist = view.scrollHeight - view.scrollTop - view.clientHeight;
     if (dist <= STICK_ENTER) state.followBottom = true;
@@ -3241,6 +3374,15 @@ async function boot() {
   syncRoute();              // 首屏规范地址栏：欢迎页=根路径；有会话=/a/chat/s/<uuid>
   autoGrow();
   updateComposerState();
+
+  // 服务没应答、靠本地快照撑起来的：明确告知只读，别让人以为改动丢了
+  if (isOfflineMode()) {
+    els.keyHint.textContent = '离线';
+    els.prompt.disabled = true;
+    els.send.disabled = true;
+    els.prompt.placeholder = '服务未响应，当前显示本地缓存（只读）。恢复后刷新页面即可继续。';
+    toast('服务未响应，已从本地缓存打开（只读）');
+  }
 
   // 环境变量兜底提示（服务端有 Key 时也算已配置，下面统一刷新一次）
   try {

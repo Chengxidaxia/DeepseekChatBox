@@ -68,7 +68,9 @@ function loadTokenizer() {
   // added tokens：特殊符号直接切出，不参与 BPE
   const added = new Map();
   for (const a of t.added_tokens || []) added.set(a.content, a.id);
-  cached = { vocab, ranks, b2c, c2b, added, bytesToText: t.model.byte_fallback ? null : null };
+  // vocabSize 必须在这里算一次就存下来：词表十几万条，Object.keys() 每次要 20ms 左右。
+  // 早先 tokenize() 里现场算，一次上下文测量（333 条短消息走这个分支）就能白烧 7.5 秒。
+  cached = { vocab, ranks, b2c, c2b, added, bytesToText: t.model.byte_fallback ? null : null, vocabSize: Object.keys(vocab).length };
   return cached;
 }
 
@@ -184,7 +186,7 @@ function tokenize(text, { detail = false } = {}) {
       }
     }
   }
-  const result = { count: tokens.length, model: 'deepseek-v4.1-flash', vocabSize: Object.keys(vocab).length };
+  const result = { count: tokens.length, model: 'deepseek-v4.1-flash', vocabSize: cached && cached.vocabSize ? cached.vocabSize : Object.keys(vocab).length };
   if (detail) {
     result.tokens = tokens;
     result.ids = ids;

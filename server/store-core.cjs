@@ -399,7 +399,7 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
      * list = [{ id?, role, content }]，顺序即最终顺序；重建线性分支链。
      * 只保留 role/content/createdAt，工具调用等派生字段丢弃（避免链与 tool_calls 对不上）。
      */
-    replaceContext(convId, list) {
+    replaceContext(convId, list, opts = {}) {
       const c = this.getConversation(convId);
       if (!c) return { ok: false, error: '会话不存在' };
       if (!Array.isArray(list)) return { ok: false, error: 'messages 必须是数组' };
@@ -422,6 +422,27 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
       }
       c.messages = out;
       c.rootMessageId = out.length ? out[0].id : null;
+
+      /* 系统提示词：不是 messages 里的一条，而是会话自己的设置。
+       * 编辑器把它当成「上下文第一段」一起改，所以这里一并落盘：
+       *   非空 → 写 cost conv 自己的（systemPromptSource=conv，否则合并时会被全局盖掉）
+       *   空   → 删掉，回退到分组/全局（空字符串不能当成"显式的空提示词"） */
+      if (Object.prototype.hasOwnProperty.call(opts, 'systemPrompt')) {
+        const raw = opts.systemPrompt;
+        const sp = raw === null || raw === undefined ? '' : String(raw);
+        if (!sp.trim()) {
+          if (c.settings) {
+            delete c.settings.systemPrompt;
+            delete c.settings.systemPromptSource;
+            if (!Object.keys(c.settings).length) delete c.settings;
+          }
+        } else {
+          if (!c.settings || typeof c.settings !== 'object') c.settings = {};
+          c.settings.systemPrompt = sp;
+          c.settings.systemPromptSource = 'conv';
+        }
+      }
+
       c.updatedAt = Date.now();
       saveConversations();
       return { ok: true, count: out.length, rootMessageId: c.rootMessageId, messages: out };

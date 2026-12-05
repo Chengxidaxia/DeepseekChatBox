@@ -71,11 +71,31 @@ function webSystemPrompt({ search, read }) {
   return lines.join('\n');
 }
 
-function createChatCore({ store, tools, log = console.log, debug = null, fetchImpl = fetch, tokenize = null, mockBase = 'http://127.0.0.1' }) {
+function createChatCore({ store, tools, log = console.log, debug = null, fetchImpl = fetch, tokenize = null, tokenizeBatch = null, mockBase = 'http://127.0.0.1' }) {
   const dbg = typeof debug === 'function' ? debug : log;
   const estimateTokens = (text) => {
     if (typeof tokenize === 'function') return tokenize(String(text ?? '')).count;
     return Math.ceil(String(text ?? '').length / 1.6);
+  };
+
+  /**
+   * 快速 token 估算（不跑 BPE）。
+   *
+   * 为什么需要：measure 要给「上下文占用」出分段统计，早期用真分词器逐条编码，
+   * 一个 1491 条消息 / 9 万 token 的会话要跑 35 秒，**这 35 秒是把 Node 主线程占满的**，
+   * 期间 /api/chat/stream 只能排队 —— 表现就是「点了发送等好几秒才有反应」。
+   * 上下文用量是给人看进度用的，按 CJK 0.75 token/字、其它 1 token/3.5 字符估算，
+   * 误差在 5% 上下，且前端还会用真实的 usage 做锚点缩放，够用。
+   */
+  const roughTokens = (text) => {
+    const str = String(text ?? '');
+    let cjk = 0;
+    let other = 0;
+    for (let i = 0; i < str.length; i++) {
+      if (str.charCodeAt(i) >= 0x2e80) cjk++;
+      else other++;
+    }
+    return Math.ceil(cjk * 0.75 + other / 3.5);
   };
 
   let defCache = null;
@@ -170,13 +190,34 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
     return { enabled: true, content: [date, weekday, location, 'Web', lang].join(',') };
   }
 
-  function apiMsgTokens(m) {
+  /** 一条 API 消息真正会发出去的文本（正文 + 附件占位 + 工具调用） */
+  function msgText(m) {
     let text = typeof m.content === 'string' ? m.content : '';
     if (Array.isArray(m.content)) {
       for (const part of m.content) text += ' ' + (part.text || part.image_url?.url || '');
     }
     if (m.tool_calls) text += ' ' + JSON.stringify(m.tool_calls.map((t) => t.function || t));
-    return estimateTokens(text) + 4;
+    return text;
+  }
+
+  function apiMsgTokensRough(m) {
+    return roughTokens(msgText(m)) + 4;
+  }
+
+  function apiMsgTokens(m) {
+    return estimateTokens(msgText(m)) + 4;
+  }
+
+  /**
+   * 裁剪成本：**故意用估算，不跑 BPE**。
+   *
+   * 这段在发送路径上（buildPayload → toApiMessages → trimToBudget），一旦跑真分词，
+   * 一个大会话就是几十秒的主线程阻塞 —— 用户设了「上下文上限」时每发一条消息都要付一次。
+   * rough 本身就是偏高估的（CJK 0.75 token/字、其它 1 token/3.5 字符），再乘 1.1 兜边界，
+   * 保证「只多裁、不少裁」：多裁只是少带点历史，少裁会直接顶穿上游上限报错。
+   */
+  function trimCost(m) {
+    return Math.ceil(apiMsgTokensRough(m) * 1.1);
   }
 
   /** 按预算裁剪历史：整轮丢弃（从最早的 user 轮开始），不拆 tool 与其 tool_calls */
@@ -184,7 +225,7 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
     if (!budget) return { list, dropped: 0 };
     const sys = list[0] && list[0].role === 'system' ? [list[0]] : [];
     const rest = list.slice(sys.length);
-    const cost = (arr) => arr.reduce((n, m) => n + apiMsgTokens(m), 0);
+    const cost = (arr) => arr.reduce((n, m) => n + trimCost(m), 0);
     const total = cost(sys) + cost(rest);
     if (total <= budget) return { list, dropped: 0 };
 
@@ -373,7 +414,7 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
     if (lastUser < 0) inputStart = list.length;
 
     list.forEach((m, i) => {
-      const tk = apiMsgTokens(m);
+      const tk = apiMsgTokensRough(m);
       if (m.role === 'system') seg.sys += tk;
       else if (i >= inputStart) seg.input += tk;
       else if (m.role === 'tool') seg.tool += tk;
@@ -385,7 +426,7 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
       const isStable = (t) => stableSet.has(t?.function?.name || t?.type);
       const st = p.tools.filter(isStable);
       const dyn = p.tools.filter((t) => !isStable(t));
-      const tok = (arr) => (arr.length ? estimateTokens(JSON.stringify(arr)) + arr.length * 4 : 0);
+      const tok = (arr) => (arr.length ? roughTokens(JSON.stringify(arr)) + arr.length * 4 : 0);
       seg.toolsStable = tok(st);
       seg.toolsDynamic = tok(dyn);
     }
@@ -397,6 +438,67 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
       toolNames: built.toolNames || [],
       hasTools: built.hasTools,
       officialWeb: built.webMode === 'official',
+    };
+  }
+
+  /**
+   * 精确测量：口径与 measure 完全一致，只是把每条消息的 token 数交给线程池真分词。
+   * 主线程不参与 BPE，所以再大的会话也不会卡住 /api/chat/stream；
+   * 结果同时进 token 缓存，下次只算新增消息。
+   */
+  async function measureExact(history, opts = {}) {
+    if (typeof tokenizeBatch !== 'function') return measure(history, opts);
+    const built = buildPayload(history, { ...opts, stream: false, wantTitle: false });
+    const p = built.payload || {};
+    const list = Array.isArray(p.messages) ? p.messages : [];
+    const seg = { sys: 0, toolsStable: 0, toolsDynamic: 0, hist: 0, tool: 0, input: 0 };
+
+    let lastUser = -1;
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].role === 'user') { lastUser = i; break; }
+    let inputStart = lastUser;
+    while (inputStart > 0 && list[inputStart - 1].role === 'latest_reminder') inputStart--;
+    if (lastUser < 0) inputStart = list.length;
+
+    const jobs = list.map((m) => msgText(m));
+    let stableIdx = -1;
+    let dynIdx = -1;
+    let stableLen = 0;
+    let dynLen = 0;
+    if (Array.isArray(p.tools) && p.tools.length) {
+      const stableSet = new Set(built.stableToolNames || []);
+      const isStable = (t) => stableSet.has(t?.function?.name || t?.type);
+      const st = p.tools.filter(isStable);
+      const dyn = p.tools.filter((t) => !isStable(t));
+      if (st.length) { stableLen = st.length; stableIdx = jobs.push(JSON.stringify(st)) - 1; }
+      if (dyn.length) { dynLen = dyn.length; dynIdx = jobs.push(JSON.stringify(dyn)) - 1; }
+    }
+
+    let counts;
+    try {
+      counts = await tokenizeBatch(jobs);
+    } catch (e) {
+      dbg('[measureExact] 分词失败，退回估算：' + (e && e.message));
+      return measure(history, opts);
+    }
+
+    list.forEach((m, i) => {
+      const tk = (Number(counts[i]) || 0) + 4;
+      if (m.role === 'system') seg.sys += tk;
+      else if (i >= inputStart) seg.input += tk;
+      else if (m.role === 'tool') seg.tool += tk;
+      else seg.hist += tk;
+    });
+    if (stableIdx >= 0) seg.toolsStable = (Number(counts[stableIdx]) || 0) + stableLen * 4;
+    if (dynIdx >= 0) seg.toolsDynamic = (Number(counts[dynIdx]) || 0) + dynLen * 4;
+
+    return {
+      seg,
+      total: seg.sys + seg.toolsStable + seg.toolsDynamic + seg.hist + seg.tool + seg.input,
+      messages: list.length,
+      toolNames: built.toolNames || [],
+      hasTools: built.hasTools,
+      officialWeb: built.webMode === 'official',
+      exact: true,
     };
   }
 
@@ -662,7 +764,10 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
     invalidate,
     buildReminder,
     apiMsgTokens,
+    apiMsgTokensRough,
+    msgText,
     trimToBudget,
+    measureExact,
     toApiMessages,
     buildPayload,
     measure,

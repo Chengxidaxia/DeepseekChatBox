@@ -20,6 +20,7 @@ const { createSse } = require('./server/sse.cjs');
 const { createChatCore } = require('./server/chat-core.cjs');
 const { createChatRuns, visibleMessages } = require('./server/chat-run.cjs');
 const tokenizerCore = require('./server/tokenizer-core.cjs');
+const { createTokenizerPool } = require('./server/tokenizer-pool.cjs');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -295,6 +296,10 @@ const cpl = createCpl({
 
 const tools = createTools({ store, log, dataDir: DATA_DIR, cpl });
 
+/* 分词线程池：BPE 全部在 worker 里跑，主线程只收发消息。
+ * 缓存落 data/token-cache.json，跨重启复用。 */
+const tokenizerPool = createTokenizerPool({ dataDir: DATA_DIR, log });
+
 /* ------------------------ 服务端对话运行（agent loop） ------------------------ */
 const chatCore = createChatCore({
   store,
@@ -302,6 +307,7 @@ const chatCore = createChatCore({
   log,
   debug: logDebug,
   tokenize: (t) => tokenizerCore.tokenize(String(t ?? '')),
+  tokenizeBatch: (texts) => tokenizerPool.countTexts(texts),
   mockBase: `http://127.0.0.1:${PORT}`,
 });
 chatCoreRef = chatCore;
@@ -868,7 +874,15 @@ const requestHandler = async (req, res) => {
       const conv = body?.convId ? store.getConversation(body.convId) : null;
       if (!conv) return sendJson(res, 404, { ok: false, error: '会话不存在' });
       const settings = chatCore.effectiveSettings(conv, body.overrides || {});
-      return sendJson(res, 200, { ok: true, ...chatCore.measure(visibleMessages(conv), { settings }) });
+      const history = visibleMessages(conv);
+      // exact=1 走线程池真分词（慢但有缓存兜底，且不占主线程）；默认走快速估算
+      if (body && (body.exact === true || body.mode === 'exact')) {
+        return sendJson(res, 200, { ok: true, ...(await chatCore.measureExact(history, { settings })) });
+      }
+      return sendJson(res, 200, { ok: true, ...chatCore.measure(history, { settings }) });
+    }
+    if (p === '/api/tokenizer/stats' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, ...tokenizerPool.stats() });
     }
     if (p === '/api/chat/send' && method === 'POST') {
       const body = await readJson(req);
@@ -896,10 +910,37 @@ const requestHandler = async (req, res) => {
     /* ------------------------------- CPL ------------------------------- */
     /* ---------------------- 插件 UI 扩展 ---------------------- */
     /* 上下文编辑器：整体替换消息树 */
+    if (p.startsWith('/api/conversations/') && p.endsWith('/context') && method === 'GET') {
+      const id = decodeURIComponent(p.slice('/api/conversations/'.length, -'/context'.length));
+      const conv = store.getConversation(id);
+      if (!conv) return sendJson(res, 404, { ok: false, error: '会话不存在' });
+      const eff = chatCore.effectiveSettings(conv);
+      const base = String(eff.systemPrompt || '').trim();
+      const full = chatCore.systemPromptFor(eff);
+      // 联网时系统提示词会自动拼上一段说明，那部分不可编辑，单独回给前端展示
+      const extra = full.startsWith(base) ? full.slice(base.length).trim() : full.trim();
+      let source = 'global';
+      if (conv.settings && conv.settings.systemPromptSource === 'conv') source = 'conv';
+      else if (conv.groupId) {
+        const g = (store.listGroups() || []).find((x) => x.id === conv.groupId);
+        if (g && g.settings && g.settings.systemPromptSource === 'group') source = 'group';
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        messages: visibleMessages(conv),
+        systemPrompt: base,
+        systemPromptExtra: base ? extra : full.trim(),
+        source,
+        globalSystemPrompt: String((store.rawSettings() || {}).systemPrompt || '').trim(),
+      });
+    }
+
     if (p.startsWith('/api/conversations/') && p.endsWith('/context') && method === 'PUT') {
       const id = decodeURIComponent(p.slice('/api/conversations/'.length, -'/context'.length));
       const body = await readJson(req);
-      const r = store.replaceContext(id, body && body.messages);
+      const opts = {};
+      if (body && Object.prototype.hasOwnProperty.call(body, 'systemPrompt')) opts.systemPrompt = body.systemPrompt;
+      const r = store.replaceContext(id, body && body.messages, opts);
       return sendJson(res, r.ok ? 200 : 400, r);
     }
 
@@ -1171,5 +1212,6 @@ server.listen(PORT, HOST, () => {
 
 process.on('SIGINT', () => {
   log('已停止');
+  try { tokenizerPool.dispose(); } catch {}
   process.exit(0);
 });

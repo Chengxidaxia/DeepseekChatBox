@@ -67,6 +67,11 @@ const tokenizerSrc = fs.readFileSync(path.join(root, 'server', 'tokenizer-core.c
   .replace(/module\.exports\s*=\s*\{[\s\S]*?\};\s*$/, 'return { tokenize, loadTokenizer, setTokenizerJson };');
 if (tokenizerSrc.includes('module.exports')) throw new Error('tokenizer-core.cjs 的导出语句没替换成功');
 const tokenizerJson = fs.readFileSync(path.join(root, 'public', 'vendor', 'tokenizer', 'tokenizer.json'), 'utf8');
+/* worker 用的是**原始** tokenizer 源码：主线程那份被改成了 `return {...}`（IIFE 形态），
+ * 塞进 new Function('module','exports',...) 里会丢掉导出，worker 拿到空对象
+ * （现象：tokenizer.setTokenizerJson is not a function，精确测量退回主线程 39 秒）。 */
+const tokenizerWorkerSrc = fs.readFileSync(path.join(root, 'server', 'tokenizer-core.cjs'), 'utf8');
+if (!tokenizerWorkerSrc.includes('module.exports')) throw new Error('tokenizer-core.cjs 没有 module.exports，worker 注入方式要改');
 // CPL 子系统：7 个模块 + 内置工具插件，用迷你 loader 串起来内联
 const CPL_MODS = {
   ids: 'server/cpl/ids.cjs',
@@ -112,6 +117,8 @@ const CPL_MODS = {
   toolpick: 'server/toolpick.cjs',
   'chat-core': 'server/chat-core.cjs',
   'chat-run': 'server/chat-run.cjs',
+  /* 分词线程池：SEA 里没有磁盘文件，worker 源码与词表都走 globalThis 注入 */
+  'tokenizer-pool': 'server/tokenizer-pool.cjs',
   schema: 'server/cpl/schema.cjs',
   schedule: 'server/cpl/schedule.cjs',
 };
@@ -161,6 +168,7 @@ ${cplDefs}
   globalThis.__CPL_TOOLPICK = __load('toolpick');
   globalThis.__CPL_CHAT_CORE = __load('chat-core');
   globalThis.__CPL_CHAT_RUN = __load('chat-run');
+  globalThis.__CPL_TOKENIZER_POOL = __load('tokenizer-pool');
   globalThis.__CPL_SCHEMA = __load('schema');
   globalThis.__CPL_SCHEDULE = __load('schedule');
   return cplMod;
@@ -172,18 +180,41 @@ for (const tag of ['/*__STORE_CORE__*/', '/*__CPL_CORE__*/', '/*__TOOLS_CORE__*/
 }
 const bundlePath = path.join(buildDir, 'sea-main.bundle.cjs');
 // 注意：必须用函数式 replacement，否则源码里的 $' / $& 会被 String.replace 当成特殊替换模式
+/* store-core 里 require('./secret.cjs')（API Key 加密）在模块求值时就执行，等不到后面的
+ * CPL loader；SEA 又没有文件系统（真 require 会抛 ERR_UNKNOWN_BUILTIN_MODULE）。
+ * 所以把 secret.cjs 单独内联成一个模块对象，再给 store-core 传只认它的 require。 */
+const secretSrc = fs.readFileSync(path.join(root, 'server', 'secret.cjs'), 'utf8');
+if (!secretSrc.includes('module.exports')) throw new Error('secret.cjs 没有 module.exports，内联方式要改');
 let bundle = mainSrc.replace('/*__STORE_CORE__*/', () =>
-  'const { createStore, DEFAULT_SETTINGS } = (function () {\n' + coreSrc + '\n})();');
+  'const __secretMod = (function () {\n'
+  + '  const module = { exports: {} }; const exports = module.exports;\n'
+  + secretSrc + '\n'
+  + '  return module.exports;\n'
+  + '})();\n'
+  + 'const { createStore, DEFAULT_SETTINGS } = (function (require) {\n' + coreSrc + '\n})('
+  + 'function (p) {\n'
+  + '  if (p === \'./secret.cjs\' || p === \'./secret\') return __secretMod;\n'
+  + '  return require(p);\n'
+  + '});');
 bundle = bundle.replace('/*__CPL_CORE__*/', () =>
   'const { createCpl } = ' + cplSrc + ';');
 bundle = bundle.replace('/*__TOOLS_CORE__*/', () =>
   'const { createTools } = (function () {\n' + toolsSrc + '\n})();');
 bundle = bundle.replace('/*__LAN_CORE__*/', () =>
   'const { createLan } = (function () {\n' + lanSrc + '\n})();');
+/* SEA 下 worker 无法按文件路径加载：把 worker 源码、tokenizer 源码、词表都挂到 globalThis，
+ * 线程池用 new Worker(src, { eval: true, workerData }) 起线程（见 tokenizer-pool.cjs）。 */
+const workerSrc = fs.readFileSync(path.join(root, 'server', 'tokenizer-worker.cjs'), 'utf8');
+if (workerSrc.includes('require(\'./tokenizer-core.cjs\')') === false) {
+  throw new Error('tokenizer-worker.cjs 结构变了，SEA 注入需要重新确认');
+}
 bundle = bundle.replace('/*__TOKENIZER__*/', () =>
   'const { tokenize: _dsTokenize, setTokenizerJson } = (function () {\n' + tokenizerSrc + '\n})();\n'
   + 'setTokenizerJson(' + tokenizerJson + ');\n'
-  + 'globalThis.__dsTokenize = _dsTokenize;');
+  + 'globalThis.__dsTokenize = _dsTokenize;\n'
+  + 'globalThis.__DS_TOKENIZER_SRC = ' + JSON.stringify(tokenizerWorkerSrc) + ';\n'
+  + 'globalThis.__DS_TOKENIZER_JSON = ' + JSON.stringify(tokenizerJson) + ';\n'
+  + 'globalThis.__DS_WORKER_SRC = ' + JSON.stringify(workerSrc) + ';');
 // 版本号注入：SEA 里没有磁盘上的 package.json，版本只能打包时内联进来。
 // 源码里的占位符 __PKG_VERSION__ 在这里换成 package.json 的真实版本，避免两处写死。
 // 注意不能把占位符写成 __DS_CB_VERSION__：那是 globalThis 上的运行时变量名，会被一起替换掉。
@@ -205,7 +236,7 @@ bundle = bundle.replace(/__PKG_UNIQUE_VERSION__/g, () => pkgUniqueVersion);
 fs.writeFileSync(bundlePath, bundle);
 console.log(`version: ${pkgVersion} (injected from package.json)`);
 console.log(`uniqueVersion: ${pkgUniqueVersion}`);
-console.log(`bundle: ${(fs.statSync(bundlePath).size / 1024).toFixed(0)} KB (store-core + cpl + tools-core + lan-core + tokenizer + 6.4MB 词表已内联)`);
+console.log(`bundle: ${(fs.statSync(bundlePath).size / 1024).toFixed(0)} KB (store-core + cpl + tools-core + lan-core + tokenizer + worker + 6.4MB 词表已内联)`);
 
 // 3) sea-config
 const cfgPath = path.join(buildDir, 'sea-config.json');

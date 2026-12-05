@@ -1,6 +1,6 @@
 # DeepSeek Chatbox
 
-> 当前版本 **v1.18.2**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.18.3**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -598,6 +598,26 @@ cdcp.run()          # 必须调用：上报注册项并进入主循环
 Inter 只覆盖拉丁字符（`unicode-range` 与官方一致），中文继续走系统字体 —— 这也是官方做法，不是缺字。
 官方空态没有「建议胶囊」，本项目的是自创组件，仅沿用官方的 18px 圆角与 13px/500 语言。
 
+### 长会话性能（v1.18.3）
+
+会话上千条消息时，「点了发送要等好几秒才有反应」的真实原因不止一个，逐个钉掉：
+
+| 位置 | 原来的问题 | 现在 |
+|---|---|---|
+| 上下文测量 `/api/chat/measure` | 每条消息跑一次真 BPE，1022 条 → **35 s**，期间 Node 主线程占满，发送请求只能排队 | 先字符粗估（26 ms）出数，再后台请求精确值；精确值走线程池、按内容缓存，冷启 0.9 s / 热 26 ms |
+| `tokenize()` 自身 | 每次调用都 `Object.keys(vocab).length`，词表十几万条 → 单次 **22 ms** | 词表大小在加载时算一次并缓存，333 条短消息从 7.5 s 降到 46 ms |
+| 大会话渲染 | 每次改动整段重建 890 个气泡，单次阻塞 **581 ms** | 只渲染尾部（默认 60 条，滚到顶部再加载更早），同一会话 118 个节点 / 196 ms |
+| 浏览器侧 | 刷新后上下文面板要重新等测量 | 精确值写 sessionStorage，刷新立即可用 |
+| 服务不可用 | `/api/store` 拉不到就只剩「无法连接本地服务」 | 上一份快照存 IndexedDB，只读打开并明确提示「离线」 |
+
+分词线程池的细节：worker 数默认 `min(4, 核数-1)`，可用 `CHATBOX_TOKENIZER_WORKERS` 覆盖；
+结果按文本 sha1 缓存在 `data/token-cache.json`（上限 8 万条），会话只追加新消息，所以稳态下每次只算新增的几条。
+便携版是 SEA 单文件，worker 走 `new Worker(src, { eval: true })`，源码与词表由构建脚本注入 `globalThis`。
+
+GPU 加速**没有做**，这是量过的结论：整段负载只有约 120 KB 文本 / 8.5 万 token，纯 JS 单线程已经
+3.3k token/s，瓶颈原本在每消息的 `Object.keys` 而不是算术；再叠一层 WebGPU/CUDA 只会增加
+PCIe 往返和实现风险（Node 22 也没内置 WebGPU）。
+
 ### 近期能力（v1.12.6 – v1.16.1）
 
 | 能力 | 版本 | 说明 |
@@ -651,6 +671,10 @@ deepseek-chatbox/
 ├─ server/chat-run.cjs     agent loop：轮次、工具执行、eval 委托、落盘、孤儿恢复
 ├─ server/sse.cjs          下行 SSE 写入器（头 / 心跳 / 事件序列化）
 ├─ server/toolpick.cjs     工具检索（BM25 + 中文 2-gram + 别名）
+├─ server/tokenizer-core.cjs  BPE 分词（词表 + merges，结果只算一次并缓存）
+├─ server/tokenizer-pool.cjs  分词线程池：worker 并行 + sha1 结果缓存（data/token-cache.json）
+├─ server/tokenizer-worker.cjs worker 侧实现（SEA 下由 build 注入源码，eval 启动）
+├─ server/secret.cjs       API Key 加密（Windows DPAPI / 其它平台 AES-256-GCM）
 ├─ server/lan-core.cjs     局域网口令（Cookie 会话、登录页、未授权拦截）
 ├─ server/cpl/             CPL 扩展加载器
 │  ├─ cpl.cjs              引擎：装载/生命周期/hook 分发/沙箱/用户隔离

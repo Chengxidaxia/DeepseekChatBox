@@ -161,6 +161,12 @@ const DATA_DIR = path.resolve(
   argVal('--data-dir') || process.env.DATA_DIR || path.join(path.dirname(process.execPath), 'data'),
 );
 
+/* 日志器在下面才创建（依赖 DATA_DIR），但 store 创建时就会写日志。
+ * 必须用 var 占位：let/const 在初始化前读取会直接抛 TDZ（ReferenceError），
+ * 连 `if (!seaLogger)` 这一句都躲不过 —— 启动早期一条日志就能把进程打崩。 */
+var seaLogger = null;
+var __earlyLogs = [];
+
 let store;
 try {
   store = _createStore({ dataDir: DATA_DIR, log: (...a) => seaLog('[store]', ...a), debug: (...a) => seaDebug('[store]', ...a) });
@@ -291,6 +297,21 @@ const cpl = _createCpl({
 
 const tools = _createTools({ store, log: (...a) => seaLog('[tools]', ...a), dataDir: DATA_DIR, cpl });
 
+/* 分词线程池：BPE 在 worker 里跑，主线程只收发消息。
+ * 注意构造要放到日志器之后（seaLog → seaLogger 是后面才定义的 const，提前调会 TDZ 崩），
+ * 所以这里只留变量，真正创建见下面 startTokenizerPool()。 */
+let tokenizerPool = null;
+function startTokenizerPool() {
+  if (tokenizerPool) return tokenizerPool;
+  try {
+    const poolMod = globalThis.__CPL_TOKENIZER_POOL || require('../server/tokenizer-pool.cjs');
+    tokenizerPool = poolMod.createTokenizerPool({ dataDir: DATA_DIR, log: (...a) => seaLog(...a) });
+  } catch (e) {
+    seaLog('[tokenizer] 线程池不可用，精确测量退回估算：' + (e && e.message));
+  }
+  return tokenizerPool;
+}
+
 const chatCore = _chatCoreMod.createChatCore({
   store, tools,
   log: (...a) => seaLog(...a),
@@ -298,6 +319,11 @@ const chatCore = _chatCoreMod.createChatCore({
   tokenize: (t) => {
     const r = globalThis.__dsTokenize ? globalThis.__dsTokenize(String(t ?? '')) : null;
     return { count: r?.count ?? Math.ceil(String(t ?? '').length / 1.6) };
+  },
+  tokenizeBatch: (texts) => {
+    const pool = startTokenizerPool();
+    if (!pool) return Promise.reject(new Error('线程池未启用'));
+    return pool.countTexts(texts);
   },
   // 装配早于 basePort 定义，这里自己解析端口（argVal 在上面已定义）
   mockBase: `http://127.0.0.1:${Number(argVal('--port') || process.env.PORT || 17321)}`,
@@ -539,10 +565,19 @@ const LOG_LEVEL = String(argVal('--log-level') || process.env.LOG_LEVEL || 'info
 const COLOR_MODE = process.argv.includes('--no-color')
   ? 'never'
   : String(argVal('--color') || process.env.COLOR || 'auto');
-const seaLogger = _logMod.createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL, color: COLOR_MODE });
-function seaLog(...args) { seaLogger.info(...args); }
-function seaDebug(...args) { seaLogger.debug(...args); }
-function seaTrace(...args) { seaLogger.trace(...args); }
+/* 日志器是「后定义」的（DATA_DIR 之类装配在它之前），但 store 创建、API Key 解密告警
+ * 都会先调 seaLog —— 原来直接引用 const seaLogger 就是 TDZ，一有日志就崩，而且崩出来的
+ * 堆栈还把真正的错（比如数据目录建不了）盖掉了。这里先缓冲，日志器就绪后补写。 */
+function seaLog(...args) {
+  if (!seaLogger) { __earlyLogs.push(args); return; }
+  seaLogger.info(...args);
+}
+function seaDebug(...args) { if (seaLogger) seaLogger.debug(...args); }
+function seaTrace(...args) { if (seaLogger) seaLogger.trace(...args); }
+seaLogger = _logMod.createLogger({ dir: path.join(DATA_DIR, 'logs'), level: LOG_LEVEL, color: COLOR_MODE });
+for (const a of __earlyLogs.splice(0)) { try { seaLogger.info(...a); } catch {} }
+// 日志器就绪后再起分词线程池（worker 加载词表要 1~2 秒，别放在首屏路径上）
+startTokenizerPool();
 
 /* 请求日志：/api/* 与页面导航记 info（带来源 IP / UA），其余静态资源记 trace */
 function seaClientIp(req) {
@@ -669,7 +704,15 @@ const server = http.createServer(async (req, res) => {
       const conv = body?.convId ? store.getConversation(body.convId) : null;
       if (!conv) return sendJson(res, 404, { ok: false, error: '会话不存在' });
       const settings = chatCore.effectiveSettings(conv, body.overrides || {});
-      return sendJson(res, 200, { ok: true, ...chatCore.measure(_chatRunMod.visibleMessages(conv), { settings }) });
+      const history = _chatRunMod.visibleMessages(conv);
+      // exact=1 走线程池真分词（慢但结果按内容缓存，且不占主线程）；默认走快速估算
+      if (body && (body.exact === true || body.mode === 'exact')) {
+        return sendJson(res, 200, { ok: true, ...(await chatCore.measureExact(history, { settings })) });
+      }
+      return sendJson(res, 200, { ok: true, ...chatCore.measure(history, { settings }) });
+    }
+    if (p === '/api/tokenizer/stats' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, ...(tokenizerPool ? tokenizerPool.stats() : { ok: false, error: '线程池未启用' }) });
     }
     if (p === '/api/chat/send' && method === 'POST') {
       const body = await readJson(req);
@@ -902,4 +945,8 @@ cpl.boot()
   process.exit(1);
 })();
 
-process.on('SIGINT', () => { console.log('\nStopped.'); process.exit(0); });
+process.on('SIGINT', () => {
+  try { tokenizerPool && tokenizerPool.dispose(); } catch {}
+  console.log('\nStopped.');
+  process.exit(0);
+});

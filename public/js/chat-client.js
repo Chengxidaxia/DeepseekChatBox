@@ -146,12 +146,16 @@ export async function abortChat(runId) {
   } catch { return { ok: false }; }
 }
 
-/** 上下文面板用：让服务端按「真正会发出去的请求」量 token */
-export async function measureChat(convId, overrides = {}) {
+/**
+ * 上下文面板用：让服务端按「真正会发出去的请求」量 token。
+ * exact=true 走服务端分词线程池（真 BPE、结果落盘缓存、不占主线程）；
+ * 默认 false 走字符估算，毫秒级返回。
+ */
+export async function measureChat(convId, overrides = {}, { exact = false } = {}) {
   const r = await fetch('/api/chat/measure', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ convId, overrides }),
+    body: JSON.stringify({ convId, overrides, exact }),
   });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
