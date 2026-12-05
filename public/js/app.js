@@ -15,7 +15,7 @@ import {
   cachedModels, modelInfo, supportsVision, listModels, getBalance, uploadFile,
   synthesize, transcribe, buildReminder, callTool,
 } from './api.js';
-import { startChat, abortChat, measureChat } from './chat-client.js';
+import { startChat, attachChat, abortChat, statusChat, measureChat } from './chat-client.js';
 import { openSettings, isSettingsRoute, mountSettingsStandalone } from './settings.js';
 import { isCplRoute, mountCplStandalone } from './cpl-page.js';
 import { openScopeSettings } from './scope.js';
@@ -45,6 +45,16 @@ const state = {
   selection: null,   // Set<convId>：非 null 即处于多选态
   draftToggles: {},  // 欢迎页（尚无会话）时发送框按钮的草稿，首次发言建会话时带入
 };
+
+/**
+ * 正在跑的 run：convId → { convId, runId, handle, ctx, detached, poll }
+ *
+ * 为什么需要它：对话循环在服务端跑，断掉 SSE 并不会中止生成。
+ * 切会话时只把视图解绑（detached = true，断本地连接），run 留在服务端继续；
+ * 切回来再 attachChat 重新挂上。state.busy 只表示「当前这条会话在生成」。
+ */
+const runsByConv = new Map();
+
 
 /** 当前会话的生效设置（全局 ← 分组 ← 会话） */
 function eff() {
@@ -379,6 +389,17 @@ async function renameConversation(c) {
   if (c.id === state.currentId) renderChat();
 }
 
+/** 会话被删除：必须真中止它的 run，否则服务端还会继续往已删会话里写 */
+function killRunFor(convId) {
+  const entry = runsByConv.get(convId);
+  if (!entry) return;
+  if (entry.poll) { clearInterval(entry.poll); entry.poll = null; }
+  try { entry.handle?.abort(); } catch { /* 已结束 */ }
+  if (entry.runId) abortChat(entry.runId).catch(() => {});
+  runsByConv.delete(convId);
+  if (state.currentId === convId) syncBusy();
+}
+
 async function removeConversation(c) {
   const ok = await appConfirm({
     title: t('del'),
@@ -387,11 +408,13 @@ async function removeConversation(c) {
     danger: true,
   });
   if (!ok) return;
+  killRunFor(c.id);
   deleteConversation(c.id);
   draftText.delete(c.id);      // 会话删了，草稿一起清掉
   if (state.currentId === c.id) {
     state.currentId = null;
     syncRoute();              // 当前会话被删，回根路径
+    syncBusy();
     renderChat();
   }
   renderSidebar();
@@ -463,10 +486,11 @@ async function bulkDeleteSelected() {
   });
   if (!ok) return;
   const ids = [...set];
-  for (const id of ids) deleteConversation(id);
+  for (const id of ids) { killRunFor(id); deleteConversation(id); }
   if (ids.includes(state.currentId)) {
     state.currentId = null;
     syncRoute();
+    syncBusy();
     renderChat();
   }
   state.selection = null;
@@ -507,22 +531,28 @@ function bulkToggleAll() {
 
 /* ------------------------------ 会话视图 ------------------------------ */
 function openConversation(id) {
-  if (state.busy) stopStreaming();
+  if (id === state.currentId) return;
+  const prev = state.currentId;
+  // 切走只解绑视图：服务端 run 继续跑，切回来再附着（不要 stopStreaming）
+  if (prev && prev !== id) detachViewRun(prev);
   state.currentId = id;
   state.followBottom = true;   // 切会话总是落在最新一条
   syncRoute(true);          // 切会话记一条历史，支持浏览器后退
   renderSidebar();
   renderChat();
+  syncBusy();
   // 恢复该会话的输入草稿：切走时保留、切回时还原（只存在内存，刷新即丢）
   els.prompt.value = draftText.get(id) || '';
   autoGrow();
   updateComposerState();
   closeSidebarOnMobile();
+  resumeIfRunning(id);
 }
 
 function newChat() {
   if (state.selection) exitSelection();
-  if (state.busy) stopStreaming();
+  const prev = state.currentId;
+  if (prev) detachViewRun(prev);
   state.currentId = null;
   state.followBottom = true;
   state.draftToggles = {};
@@ -531,6 +561,7 @@ function newChat() {
   renderTray();
   els.prompt.value = '';
   autoGrow();
+  syncBusy();
   updateComposerState();
   renderSidebar();
   renderChat();
@@ -594,15 +625,18 @@ function applyRouteFromHistory() {
   if (id === state.currentId) return;
   suppressPopRoute = true;
   try {
-    if (state.busy) stopStreaming();
+    const prev = state.currentId;
+    if (prev && prev !== id) detachViewRun(prev);
     state.currentId = id;
     state.followBottom = true;
     renderSidebar();
     renderChat();
+    syncBusy();
     closeSidebarOnMobile();
   } finally {
     suppressPopRoute = false;
   }
+  resumeIfRunning(id);
 }
 
 function ensureConversation() {
@@ -2018,14 +2052,92 @@ function applyChatEvent(event, data, ctx) {
   }
 }
 
+/* --------------------- 运行生命周期（可与视图解绑） --------------------- */
+
+function isConvRunning(convId) {
+  return Boolean(convId && runsByConv.has(convId));
+}
+
+/** 输入区状态跟着「当前会话」走，不是全局开关 */
+function syncBusy() {
+  const entry = state.currentId ? runsByConv.get(state.currentId) : null;
+  state.busy = Boolean(entry);
+  state.streaming = Boolean(entry);
+  state.handle = entry?.handle || null;
+  state.runId = entry?.runId || null;
+  updateComposerState();
+}
+
+/** 切走：只断本地 SSE，**不**调 abortChat —— 服务端继续生成 */
+function detachViewRun(convId) {
+  const entry = convId ? runsByConv.get(convId) : null;
+  if (!entry || entry.detached) return;
+  entry.detached = true;
+  try { entry.handle?.abort(); } catch { /* 已结束 */ }
+  state.stopped = false;   // 「停止」只对当前视图有效，别带到别的会话
+  watchDetached(entry);
+}
+
+/** 视图不在这个会话时，靠轮询确认 run 何时真正结束（结束后拉一次最新内容） */
+function watchDetached(entry) {
+  if (entry.poll) return;
+  entry.poll = setInterval(async () => {
+    if (runsByConv.get(entry.convId) !== entry) {
+      clearInterval(entry.poll); entry.poll = null; return;
+    }
+    const st = await statusChat(entry.convId).catch(() => null);
+    const live = (st?.runs || []).find((r) => r.runId === entry.runId);
+    const running = live && (live.state === 'running' || live.state === 'delegating');
+    if (running) return;
+    clearInterval(entry.poll); entry.poll = null;
+    entry.detached = false;      // 交回正常收尾路径
+    await finishRun(entry);
+  }, 2000);
+}
+
+/** run 收尾：删登记、以服务端为真相源拉回会话、按需刷新界面 */
+async function finishRun(entry) {
+  if (entry.poll) { clearInterval(entry.poll); entry.poll = null; }
+  // 视图切走了但服务端还在跑：保留登记，交给 watchDetached
+  if (entry.detached && runsByConv.get(entry.convId) === entry) {
+    const st = await statusChat(entry.convId).catch(() => null);
+    const live = (st?.runs || []).find((r) => r.runId === entry.runId);
+    if (live && (live.state === 'running' || live.state === 'delegating')) {
+      watchDetached(entry);
+      return;
+    }
+  }
+  runsByConv.delete(entry.convId);
+  const isCurrent = state.currentId === entry.convId;
+  if (entry.ctx.assistant) entry.ctx.assistant.streaming = false;
+  // 用户点过停止：服务端收到 abort 后还要一会儿才把 streaming 落成 false，稍等再拉
+  if (state.stopped) await new Promise((r) => setTimeout(r, 400));
+  try { await refreshConversation(entry.convId); } catch { /* 拉不到就保持本地 */ }
+  saveConversations();
+  if (isCurrent) {
+    state.busy = false;
+    state.streaming = false;
+    state.stopped = false;
+    state.runId = null;
+    state.handle = null;
+    updateComposerState();
+    renderChat();
+    renderSidebar();
+  }
+  autoBalance();
+}
+
 /** 发起一次服务端运行，并负责 UI 忙闲状态（成功失败都会收尾） */
 async function startRun({ conv, mode, input, targetId = null }) {
+  if (isConvRunning(conv.id)) { toast('这条对话还在生成中'); return; }
   const ctx = { conv, assistant: null };
   // 新建的会话必须先在服务端存在，否则 /api/chat/stream 会 404
   if (!(await pushConversation(conv))) {
     toast('会话保存失败，请重试');
     return;
   }
+  const entry = { convId: conv.id, runId: null, handle: null, ctx, detached: false, poll: null };
+  runsByConv.set(conv.id, entry);
   state.busy = true;
   state.streaming = true;
   state.stopped = false;
@@ -2036,32 +2148,118 @@ async function startRun({ conv, mode, input, targetId = null }) {
     mode,
     input,
     targetId,
-    onEvent: (ev, data) => applyChatEvent(ev, data, ctx),
+    onEvent: (ev, data) => {
+      if (ev === 'run.start' && data?.runId) entry.runId = data.runId;
+      applyChatEvent(ev, data, ctx);
+    },
     onError: (err) => {
       if (ctx.assistant) ctx.assistant.error = err.message;
       else toast(err.message);
-      renderChat();
+      if (state.currentId === conv.id) renderChat();
     },
   });
-  state.handle = handle;
+  entry.handle = handle;
+  if (state.currentId === conv.id) state.handle = handle;
 
   try {
     await handle.done;
   } finally {
-    state.busy = false;
-    state.streaming = false;
-    state.stopped = false;
-    state.runId = null;
-    state.handle = null;
-    if (ctx.assistant) ctx.assistant.streaming = false;
-    // 服务端是真相源：先拉回这条会话，再让本地整份 PUT，避免用旧 messages 覆盖
-    try { await refreshConversation(conv.id); } catch { /* 拉不到就保持本地 */ }
-    saveConversations();
-    updateComposerState();
-    renderChat();
-    renderSidebar();
-    autoBalance();
+    await finishRun(entry);
   }
+}
+
+/** 切回（或刷新后）发现服务端还有 run：先拉最新内容，再重新附着到它的流 */
+async function resumeIfRunning(convId) {
+  if (!convId) return;
+  const entry = runsByConv.get(convId);
+  if (entry) {
+    if (!entry.detached) return;                 // 本来就附着着
+    await refreshConversation(convId).catch(() => {});
+    saveConversations();
+    if (state.currentId !== convId) return;
+    renderChat();
+    attachRun(convId, entry.runId);
+    return;
+  }
+  // 本地没登记：可能是刷新过页面，或另一个标签页发起的
+  const st = await statusChat(convId).catch(() => null);
+  const live = (st?.runs || []).find((r) => r.state === 'running' || r.state === 'delegating');
+  if (!live || !live.runId) return;
+  await refreshConversation(convId).catch(() => {});
+  saveConversations();
+  if (state.currentId !== convId) return;
+  renderChat();
+  attachRun(convId, live.runId);
+}
+
+/** 重新挂到一个正在跑的 run 上 */
+async function attachRun(convId, runId) {
+  const conv = getConversation(convId);
+  if (!conv || !runId) return;
+  const old = runsByConv.get(convId);
+  if (old) {
+    if (old.poll) { clearInterval(old.poll); old.poll = null; }
+    try { old.handle?.abort(); } catch { /* 已结束 */ }
+  }
+
+  const ctx = { conv, assistant: null };
+  const entry = { convId, runId, handle: null, ctx, detached: false, poll: null };
+  runsByConv.set(convId, entry);
+  state.busy = true;
+  state.streaming = true;
+  state.stopped = false;
+  updateComposerState();
+
+  const handle = attachChat({
+    runId,
+    onEvent: (ev, data) => {
+      if (ev === 'run.attach') { applyAttachSnapshot(conv, data, ctx); return; }
+      applyChatEvent(ev, data, ctx);
+    },
+    onError: (err) => {
+      if (err.code === 'ENORUN') {
+        // 服务端已经没有这个 run（已结束 / 进程重启过）：拉一次最新内容收尾
+        runsByConv.delete(convId);
+        refreshConversation(convId).then(() => {
+          saveConversations();
+          if (state.currentId === convId) { syncBusy(); renderChat(); renderSidebar(); }
+        }).catch(() => {});
+        return;
+      }
+      if (ctx.assistant) ctx.assistant.error = err.message;
+      if (state.currentId === convId) renderChat();
+    },
+  });
+  entry.handle = handle;
+  if (state.currentId === convId) state.handle = handle;
+
+  try {
+    await handle.done;
+  } finally {
+    await finishRun(entry);
+  }
+}
+
+/** 附着快照：把本地那条 assistant 校正成服务端此刻的样子 */
+function applyAttachSnapshot(conv, data, ctx) {
+  const snap = data?.message;
+  if (!snap || !snap.id) { ctx.assistant = null; return; }
+  let m = msgById(conv, snap.id);
+  if (!m) {
+    m = {
+      id: snap.id, role: 'assistant', content: '', reasoning: '', annotations: [],
+      serverToolCalls: [], createdAt: Date.now(), streaming: true,
+    };
+    appendBranch(conv, chainTail(conv)?.id ?? null, [m]);
+  }
+  m.content = snap.content || '';
+  m.reasoning = snap.reasoning || '';
+  m.streaming = snap.streaming !== false;
+  if (snap.annotations) m.annotations = snap.annotations;
+  if (snap.serverToolCalls) m.serverToolCalls = snap.serverToolCalls;
+  if (Array.isArray(snap.toolResults)) m.toolResults = snap.toolResults;
+  ctx.assistant = m;
+  if (state.currentId === conv.id) { renderChat(); scrollToBottom(); }
 }
 
 async function sendMessage({ continueMode = false, prefix = '' } = {}) {
@@ -2128,12 +2326,14 @@ function renderToolCardsLive(refs, assistant) {
 }
 
 function stopStreaming() {
-  if (!state.busy && !state.stopped) return;
+  const entry = state.currentId ? runsByConv.get(state.currentId) : null;
+  if (!state.busy && !state.stopped && !entry) return;
   // 服务端 run 有两个阶段：读流（可被 abort 打断）与工具执行（普通 async，只能靠标志位）。
   // 两个都要通知：先让本地连接断开，再让服务端把这一轮收掉。
   state.stopped = true;
-  state.handle?.abort();
-  if (state.runId) abortChat(state.runId).catch(() => {});
+  entry?.handle?.abort();
+  const runId = entry?.runId || state.runId;
+  if (runId) abortChat(runId).catch(() => {});
   // 只停读流，不把 busy 清掉：按钮保持「停止」直到 run 真正收尾。
   state.streaming = false;
   updateComposerState();
@@ -3374,6 +3574,9 @@ async function boot() {
   syncRoute();              // 首屏规范地址栏：欢迎页=根路径；有会话=/a/chat/s/<uuid>
   autoGrow();
   updateComposerState();
+  // 刷新页面后服务端 run 可能还在跑（断连不中止），重新附着接着看
+  syncBusy();
+  resumeIfRunning(state.currentId);
 
   // 服务没应答、靠本地快照撑起来的：明确告知只读，别让人以为改动丢了
   if (isOfflineMode()) {

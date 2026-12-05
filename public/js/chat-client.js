@@ -1,11 +1,15 @@
 /* 服务端对话客户端
  *
  * 对话循环（请求构建、工具执行、轮次控制）全部在服务端，这里只做三件事：
- *   1. POST /api/chat/stream，按 SSE 解析事件
+ *   1. POST /api/chat/stream（或 attach 附着到已在跑的 run），按 SSE 解析事件
  *   2. 把事件交给上层（app.js 的 applyChatEvent）渲染
  *   3. 收到 tool.delegate 时在本页主线程执行 eval，再把结果回传
  *
  * 不能用 EventSource：需要 POST body。
+ *
+ * 关键语义：abort() 只断开这条 HTTP 连接，**不会**中止服务端 run
+ * （要真停必须另调 /api/chat/abort）。切会话就是靠这一点：
+ * 断流 → 服务端继续跑 → 切回来用 attachChat 重新挂上。
  */
 import { settings } from './store.js';
 import { runBrowserEval } from './eval-tool.js';
@@ -24,12 +28,12 @@ function parseBlock(block) {
 }
 
 /**
- * 发起一次运行。
+ * 往任意 SSE 端点发一个 POST 并逐事件分发。
+ * startChat 与 attachChat 只差 URL 与 body，读流/心跳/委托回传的逻辑完全一样。
  * @returns {{ runId: string|null, abort: () => void, done: Promise<void> }}
  */
-export function startChat({ convId, mode = 'send', input = {}, targetId = null, overrides = {}, onEvent, onError }) {
+function openStream(path, body, { onEvent, onError, ref }) {
   const ctrl = new AbortController();
-  let runId = null;
   let stale = false;
   let lastAt = Date.now();
   let closed = false;
@@ -51,10 +55,10 @@ export function startChat({ convId, mode = 'send', input = {}, targetId = null, 
   const done = (async () => {
     let r;
     try {
-      r = await fetch('/api/chat/stream', {
+      r = await fetch(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ convId, mode, input, targetId, overrides }),
+        body: JSON.stringify(body),
         signal: ctrl.signal,
       });
     } catch (e) {
@@ -66,8 +70,8 @@ export function startChat({ convId, mode = 'send', input = {}, targetId = null, 
 
     if (!r.ok) {
       finish();
-      const body = await r.json().catch(() => null);
-      onError?.({ code: body?.code || 'HTTP', message: body?.error || `HTTP ${r.status}`, status: r.status });
+      const j = await r.json().catch(() => null);
+      onError?.({ code: j?.code || 'HTTP', message: j?.error || `HTTP ${r.status}`, status: r.status });
       return;
     }
     if (!r.body) { finish(); onError?.({ code: 'STREAM', message: '浏览器不支持流式响应' }); return; }
@@ -79,12 +83,12 @@ export function startChat({ convId, mode = 'send', input = {}, targetId = null, 
     const dispatch = async (ev) => {
       if (!ev) return;
       lastAt = Date.now();
-      if (ev.event === 'run.start' && ev.data?.runId) runId = ev.data.runId;
+      if ((ev.event === 'run.start' || ev.event === 'run.attach') && ev.data?.runId) ref.runId = ev.data.runId;
 
       // 浏览器执行委托：先用 runId 校验来源，再执行，最后回传
       if (ev.event === 'tool.delegate') {
         const d = ev.data || {};
-        if (!runId || d.runId !== runId) return;      // 伪造/串台的委托直接丢弃
+        if (!ref.runId || d.runId !== ref.runId) return;      // 伪造/串台的委托直接丢弃
         let out;
         try {
           out = await runBrowserEval(d.args, settings.evalEnabled === true);
@@ -95,7 +99,7 @@ export function startChat({ convId, mode = 'send', input = {}, targetId = null, 
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            runId, callId: d.callId, token: d.token,
+            runId: ref.runId, callId: d.callId, token: d.token,
             ok: out.ok !== false, text: out.text ?? '', data: out.data, ms: out.data?.elapsedMs,
           }),
         }).catch(() => {});
@@ -127,9 +131,37 @@ export function startChat({ convId, mode = 'send', input = {}, targetId = null, 
   })();
 
   return {
-    get runId() { return runId; },
+    get runId() { return ref.runId; },
     abort() { try { ctrl.abort(); } catch {} },
     done,
+  };
+}
+
+/**
+ * 发起一次运行。
+ * @returns {{ runId: string|null, abort: () => void, done: Promise<void> }}
+ */
+export function startChat({ convId, mode = 'send', input = {}, targetId = null, overrides = {}, onEvent, onError }) {
+  const ref = { runId: null };
+  const h = openStream('/api/chat/stream', { convId, mode, input, targetId, overrides }, { onEvent, onError, ref });
+  return {
+    get runId() { return ref.runId; },
+    abort: h.abort,
+    done: h.done,
+  };
+}
+
+/**
+ * 重新附着到一个正在跑的 run（切回该会话 / 刷新页面后）。
+ * 服务端会先推一条 run.attach 快照，再继续推增量。
+ */
+export function attachChat({ runId, onEvent, onError }) {
+  const ref = { runId: runId || null };
+  const h = openStream('/api/chat/attach', { runId }, { onEvent, onError, ref });
+  return {
+    get runId() { return ref.runId; },
+    abort: h.abort,
+    done: h.done,
   };
 }
 
@@ -144,6 +176,14 @@ export async function abortChat(runId) {
     });
     return await r.json();
   } catch { return { ok: false }; }
+}
+
+/** 查某会话有没有正在跑的 run（切回会话时判断要不要附着） */
+export async function statusChat(convId) {
+  try {
+    const r = await fetch('/api/chat/status?convId=' + encodeURIComponent(convId || ''));
+    return await r.json();
+  } catch { return { ok: false, runs: [] }; }
 }
 
 /**

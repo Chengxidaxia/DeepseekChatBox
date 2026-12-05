@@ -240,6 +240,10 @@ function createChatRuns({
       let accText = run.baseContent;
       let accReason = '';
       let lastPaint = 0;
+      // 实时累计挂到 run 上：store 是 500ms 节流写的，attach 快照若读 store 会滞后一段，
+      // 那段增量不会再补发 → 前端缺字。快照必须用这里的实时值。
+      run.accText = accText;
+      run.accReason = accReason;
 
       await emitHook('request.before_send', { convId: conv.id, payload: built.payload, round });
       await emitHook('model.before_call', { model: built.payload.model, round, payload: built.payload });
@@ -253,9 +257,11 @@ function createChatRuns({
             if (run.aborted) return;
             if (ev.type === 'content') {
               accText += ev.text;
+              run.accText = accText;
               pushEvent(run, 'content', { round, assistantId, text: ev.text });
             } else if (ev.type === 'reasoning') {
               accReason += ev.text;
+              run.accReason = accReason;
               pushEvent(run, 'reasoning', { round, assistantId, text: ev.text });
             } else if (ev.type === 'usage') {
               run.usage = ev.usage;
@@ -558,6 +564,45 @@ function createChatRuns({
     return { runId: run.runId, convId };
   }
 
+  /**
+   * 把一个新的 SSE 连接挂到正在跑的 run 上（前端切回该会话时用）。
+   * 断连本来就不中止 run，所以这里只需要换 sink + 补一份快照，
+   * 前端拿到快照后校正本地消息，后续增量照常往新 sink 推。
+   */
+  function attach(runId, sink) {
+    const run = runs.get(runId);
+    if (!run) return { ok: false, state: null, error: '运行不存在（可能已结束或进程重启过）' };
+    if (run.state !== 'running' && run.state !== 'delegating') {
+      return { ok: false, state: run.state, error: '运行已结束', convId: run.convId };
+    }
+    // 旧连接如果还活着先关掉，避免同一事件投两份
+    try { if (run.sink && !run.sink.closed) run.sink.close('detach'); } catch { /* 已关闭 */ }
+    run.sink = sink;
+    if (sink) sink.onClose(() => { /* 断连不中止 */ });
+    const conv = store.getConversation(run.convId);
+    const msg = (conv?.messages || []).find((m) => m.id === run.assistantId) || null;
+    sink.event('run.attach', {
+      runId: run.runId,
+      convId: run.convId,
+      state: run.state,
+      round: run.round,
+      assistantId: run.assistantId || null,
+      delegations: [...run.delegations.entries()].map(([callId, d]) => ({ callId, name: d.name })),
+      message: msg ? {
+        id: msg.id, role: 'assistant',
+        // 优先用 run 的实时累计（store 是节流写的，落后最多 500ms）
+        content: typeof run.accText === 'string' ? run.accText : (msg.content || ''),
+        reasoning: typeof run.accReason === 'string' ? run.accReason : (msg.reasoning || ''),
+        streaming: msg.streaming !== false,
+        annotations: msg.annotations || [],
+        serverToolCalls: msg.serverToolCalls || [],
+        toolResults: msg.toolResults || [],
+      } : null,
+    });
+    log(`[chat] ${run.logId || String(runId).slice(0, 8)} 前端重新附着（第 ${run.round} 轮，${run.state}）`);
+    return { ok: true, runId: run.runId, state: run.state, round: run.round, convId: run.convId };
+  }
+
   function abort(runId, reason = 'user') {
     const run = runs.get(runId);
     if (!run) return { ok: false, state: null };
@@ -638,7 +683,7 @@ function createChatRuns({
   }, 60 * 1000);
   if (typeof sweeper.unref === 'function') sweeper.unref();
 
-  return { start, abort, resolveToolResult, status, pending, enqueue, recover, shutdown, precheck, runs, sticky };
+  return { start, attach, abort, resolveToolResult, status, pending, enqueue, recover, shutdown, precheck, runs, sticky };
 }
 
 module.exports = { createChatRuns, visibleMessages, chainTail };

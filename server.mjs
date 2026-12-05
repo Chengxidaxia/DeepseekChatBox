@@ -680,6 +680,8 @@ function mockChat(req, res) {
     for (const piece of text.match(/[\s\S]{1,14}/g) || []) steps.push(['content', piece, 10]);
 
     let i = 0;
+    // 测试用：MOCK_DELAY_MS 可把每片间隔固定成指定毫秒，便于在生成中途做交互验证
+    const mockDelay = Number(process.env.MOCK_DELAY_MS) || 0;
     const tick = () => {
       if (aborted) return;
       if (i >= steps.length) {
@@ -691,7 +693,7 @@ function mockChat(req, res) {
       if (kind === 'reasoning') chunk({ reasoning_content: payload });
       else if (kind === 'content') chunk({ content: payload });
       else send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, server_tool_event: payload, finish_reason: null }], usage: null });
-      setTimeout(tick, fast ? 0 : delay);
+      setTimeout(tick, fast ? 0 : (mockDelay || delay));
     };
     chunk({ role: 'assistant', content: '' });
     setTimeout(tick, fast ? 0 : 120);
@@ -844,6 +846,19 @@ const requestHandler = async (req, res) => {
         });
       } catch (e) {
         sse.event('run.error', { runId: null, code: e.code || 'EBADMODE', message: e.message, retryable: false });
+        sse.close('error');
+      }
+      return;
+    }
+    if (p === '/api/chat/attach' && method === 'POST') {
+      const body = await readJson(req);
+      if (!body?.runId) return sendJson(res, 400, { ok: false, error: 'runId 必填' });
+      // 先写 SSE 头：run 不存在时也只走事件，前端统一按 run.error 处理
+      const sse = createSse(res, { heartbeatMs: 15000 });
+      sse.writeHead();
+      const r = chatRuns.attach(String(body.runId), sse);
+      if (!r.ok) {
+        sse.event('run.error', { runId: String(body.runId), code: 'ENORUN', message: r.error, retryable: false, finalState: r.state || null, convId: r.convId || null });
         sse.close('error');
       }
       return;
