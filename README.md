@@ -198,7 +198,7 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 | `list_models` | 列出可用模型 | id、上下文、最大输出、是否支持图片 |
 | `current_time` | 本机当前时间 | ISO 时间、星期、时区、UTC 偏移 |
 | `search_history` | 搜索本地历史对话 | 标题、时间、命中片段（最多 20 条） |
-| `usage_stats` | 本地用量统计 | 对话数、消息数、输入/输出/缓存命中 tokens |
+| `usage_stats` | 本地用量统计 | 对话数、消息数、输入/输出/缓存命中 tokens；`scope=local` 只看当前对话，`scope=global`（默认）看全部 |
 | `calculator` | 安全表达式计算（递归下降解析，**不用 eval**） | 支持 `+ - * / % ^`、括号、`sqrt/abs/round/min/max/pow/log/exp/三角函数`、`PI/E` |
 | `hash_text` | 文本哈希 | md5 / sha1 / sha224 / sha256 / sha384 / sha512 / sha3-224 / sha3-256 / sha3-384 / sha3-512 十六进制 |
 | `base64_codec` | Base64 编解码 | UTF-8 安全，支持中文 |

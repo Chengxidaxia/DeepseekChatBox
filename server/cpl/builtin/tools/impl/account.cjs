@@ -71,8 +71,19 @@ module.exports = (ctx) => {
       return { ok: true, text: lines.join('\n'), data: { peak: cur, bj: fmt(now), nextAt: next ? fmt(next) : null } };
     },
 
-    async usage_stats() {
-      const convs = store.listConversations();
+    async usage_stats(args = {}, callCtx = {}) {
+      // local 只统计当前这条对话，global 统计全部（默认，保持原有语义）
+      const scope = args.scope === 'local' ? 'local' : 'global';
+      const onlyId = args.convId || callCtx.convId || null;
+      if (scope === 'local' && !onlyId) {
+        return { ok: false, text: 'scope=local 需要会话上下文：在对话里直接调用即可，或显式传 convId。' };
+      }
+      const one = scope === 'local' ? store.getConversation(onlyId) : null;
+      if (scope === 'local' && !one) {
+        return { ok: false, text: '找不到当前对话（可能已经被删除了）。' };
+      }
+
+      const convs = scope === 'local' ? [one] : store.listConversations();
       let msgs = 0, prompt = 0, completion = 0, hit = 0, tools = 0;
       const byModel = {};
       for (const c of convs) {
@@ -89,12 +100,29 @@ module.exports = (ctx) => {
           }
         }
       }
-      const text = [
-        `对话 ${convs.length} 个，消息 ${msgs} 条`,
-        `累计输入 ${prompt} tokens（缓存命中 ${hit}），输出 ${completion} tokens，联网工具调用 ${tools} 次`,
-        Object.keys(byModel).length ? '按模型 token：' + Object.entries(byModel).map(([k, v]) => `${k}=${v}`).join('，') : '暂无用量记录',
-      ].join('\n');
-      return { ok: true, text, data: { conversations: convs.length, messages: msgs, prompt, completion, hit, tools, byModel } };
+      const modelLine = Object.keys(byModel).length
+        ? '按模型 token：' + Object.entries(byModel).map(([k, v]) => `${k}=${v}`).join('，')
+        : '暂无用量记录';
+      const usageLine = `累计输入 ${prompt} tokens（缓存命中 ${hit}），输出 ${completion} tokens，联网工具调用 ${tools} 次`;
+      const text = scope === 'local'
+        ? [
+            `本对话「${one.title || '未命名'}」消息 ${msgs} 条`,
+            usageLine,
+            modelLine,
+          ].join('\n')
+        : [
+            `对话 ${convs.length} 个，消息 ${msgs} 条`,
+            usageLine,
+            modelLine,
+          ].join('\n');
+      return {
+        ok: true, text,
+        data: {
+          scope, conversations: convs.length, messages: msgs,
+          prompt, completion, hit, tools, byModel,
+          ...(scope === 'local' ? { convId: one.id, title: one.title || '' } : {}),
+        },
+      };
     },
 
     async search_history(args = {}, callCtx = {}) {

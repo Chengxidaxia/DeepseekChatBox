@@ -75,8 +75,14 @@ module.exports = [
     type: 'function',
     function: {
       name: 'usage_stats',
-      description: '统计本地保存的对话数量、消息条数，以及累计输入/输出 token 与缓存命中情况。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      description: '统计本地保存的对话数量、消息条数，以及累计输入/输出 token 与缓存命中情况。scope=local 只统计当前这条对话（这个会话用了多少 token），scope=global 统计所有对话（默认）。用户问「这个对话花了多少」「本次聊了多久多少 token」用 local；问「一共用了多少」用 global。',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: { type: 'string', enum: ['local', 'global'], description: 'local=只统计当前对话；global=统计所有对话（默认）' },
+        },
+        additionalProperties: false,
+      },
     },
   },
   {

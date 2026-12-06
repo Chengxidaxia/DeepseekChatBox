@@ -221,6 +221,15 @@ function createChatRuns({
       }
       if (run.aborted) break;
 
+      // 记下本轮「实际下发」的工具名（hook 可能改过），供下一轮固定顺序。
+      // 少了这一步，pickTools 的 sticky 段永远是空的：换话题时检索命中集会变，
+      // 动态工具段跟着重排/增删，tools 一变就把后面的 messages 全部踢出上游缓存
+      // （实测一次从 99.9% 掉到 1.1%，15 万 token 按全价重算）。
+      const sentToolNames = (built.payload.tools || [])
+        .map((t) => t?.function?.name)
+        .filter(Boolean);
+      if (sentToolNames.length) sticky.set(conv.id, { names: sentToolNames, at: nowMs() });
+
       // 占位 assistant（continue 模式复用被续写的那条）
       const assistantId = run.continueTarget || uid('a');
       if (!run.continueTarget) {

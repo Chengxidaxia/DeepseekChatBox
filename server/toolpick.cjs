@@ -20,7 +20,7 @@ const TOOL_KEYS = {
   current_time: ['几点', '现在时间', '今天几号', '星期几', '当前日期', '时区', '现在几点'],
   peak_status: ['峰谷', '峰时', '谷时', '错峰', '高峰时段', '空闲时段', '计价时段', 'deepseek价格', '便宜时段'],
   search_history: ['历史对话', '之前聊过', '以前问过', '找对话', '搜索记录', '翻记录'],
-  usage_stats: ['用量统计', '消耗token', '总共用了', '累计token', '花费统计'],
+  usage_stats: ['用量统计', '消耗token', '总共用了', '累计token', '花费统计', '这个对话用了', '本对话token', '本次对话'],
   web_search: ['搜索', '联网', '新闻', '最新消息', '查一下', '搜一下', '网上搜', '官网', '实时', '天气', 'search'],
   fetch_url: ['打开网址', '抓取网页', '读网页', '这个链接', '这个页面', 'fetch url', '读取网页'],
   calculator: ['计算', '算一下', '帮我算', '等于多少', '表达式', '加减乘除', '算账', 'calculate', '公式', '运算', '乘法', '除法'],
@@ -76,7 +76,7 @@ const COMPACT_STABLE_ORDER = ['get_balance', 'usage_stats', 'search_history', 'c
  * find_tool 自身的定义也保持完整（它是常驻里唯一需要完整说明的）。 */
 const STABLE_COMPACT = {
   get_balance: { description: '查账户余额。无参数。', params: {} },
-  usage_stats: { description: '本地用量统计：对话数、消息数、token 数。无参数。', params: {} },
+  usage_stats: { description: '本地用量统计：对话数、消息数、token 数。scope=local 只统计当前对话，global（默认）统计全部。', params: { scope: 'local | global' } },
   search_history: { description: '搜本地历史对话。scope=local 只搜当前对话，global（默认）搜全部。', params: { query: '关键词', scope: 'local | global' } },
   current_time: { description: '本机当前日期时间与星期。无参数。', params: {} },
   peak_status: { description: 'DeepSeek 当前是峰时还是谷时、下次切换时间。无参数。', params: {} },
@@ -253,8 +253,26 @@ function pickTools(defs, query, {
   // 2.4 find_tool 找出来的：一定排最后（每轮可能完全不同，放前面会把整段前缀打散）
   for (const n of late) pushDyn(n);
 
-  // 超上限时从后加载段的尾部淘汰（常驻段不动）
-  while (order.length + dynamic.length > maxTools && dynamic.length) dynamic.pop();
+  // 超上限时淘汰，但**不能动上一轮已下发 / 本对话用过的**：
+  // 它们一旦被踢，下一轮又会因为顺序变化重新插回来，tools 来回抖，缓存全废。
+  // 淘汰顺序：本轮只看了一眼的检索结果 → 用得最久的普通动态工具；sticky 视为不可动。
+  const keepSticky = new Set(sticky);
+  const keepUsed = new Set(usedNames);
+  const dropAt = (pred) => {
+    for (let i = dynamic.length - 1; i >= 0; i--) {
+      if (pred(dynamic[i])) { dynamic.splice(i, 1); return true; }
+    }
+    return false;
+  };
+  while (order.length + dynamic.length > maxTools && dynamic.length) {
+    if (dropAt((n) => !keepSticky.has(n) && !keepUsed.has(n))) continue;
+    if (dropAt((n) => !keepSticky.has(n))) continue;
+    // 硬上限：上一轮下发过的也必须让位，从顺序最早（最久未用）的那个开始删
+    const victim = dynamic.find((n) => keepSticky.has(n));
+    if (!victim) break;
+    dynamic.splice(dynamic.indexOf(victim), 1);
+    keepSticky.delete(victim);
+  }
 
   const names = [...order, ...dynamic];
   const out = [];

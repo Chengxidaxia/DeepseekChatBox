@@ -371,7 +371,11 @@ function createCpl(opts = {}) {
     const s = a.trim();
     if (!s) return {};
     try {
-      const v = JSON.parse(s);
+      let v = JSON.parse(s);
+      // 模型偶尔把整个参数再包一层字符串（"\"{...}\""）：解到对象为止，最多多解一层
+      if (typeof v === 'string' && v.trim().startsWith('{')) {
+        try { v = JSON.parse(v); } catch { /* 保持原值 */ }
+      }
       return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
     } catch {
       return {};
