@@ -1,6 +1,6 @@
 # CPL 接口文档
 
-> Mindwave ChatBox v1.19.0（uniqueVersion `101900`）· 共 **207 个 API**、**169 个 hook**。
+> Mindwave ChatBox v1.19.1（uniqueVersion `101901`）· 共 **207 个 API**、**169 个 hook**。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/catalog.cjs` 生成，改接口后重跑即可。
 
 ## 怎么调
