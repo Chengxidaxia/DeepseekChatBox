@@ -3032,6 +3032,8 @@ body.settings-standalone #app { display: none !important; }
 .ctxedit-item {
   border: 1px solid var(--bg-hover); border-radius: 12px;
   background: var(--bg-layer-1); padding: 10px 12px;
+  /* 单条自成布局边界：撑开某条文本域时不影响其余卡片的布局计算 */
+  contain: layout style;
 }
 .ctxedit-item[data-role="user"] { border-left: 3px solid var(--brand-primary); }
 .ctxedit-item[data-role="assistant"] { border-left: 3px solid var(--label-tertiary); }
@@ -3060,6 +3062,14 @@ body.settings-standalone #app { display: none !important; }
   background: transparent; border: 1px dashed var(--bg-hover); border-radius: 999px;
 }
 .ctxedit-insert:hover { color: var(--brand-primary); border-color: var(--brand-primary); }
+/* 分页入口：长会话默认只渲染尾部 100 条，点这里往前展开 */
+.ctxedit-more {
+  margin: 0 auto 10px; padding: 6px 14px;
+  font-size: 12px; color: var(--label-secondary);
+  background: var(--bg-layer-2); border: 1px solid var(--bg-hover); border-radius: 999px;
+  cursor: pointer;
+}
+.ctxedit-more:hover { color: var(--brand-primary); border-color: var(--brand-primary); }
 
 /* ---------------- 长会话分段渲染（v1.18.3） ---------------- */
 .load-earlier {

@@ -144,7 +144,7 @@ function checkMeta(files) {
   const docs = [
     'README.md',
     'portable/dist/使用说明.txt',
-    '.build/green/DeepSeekChatBox/使用说明.txt',
+    '.build/green/MindwaveChatBox/使用说明.txt',
   ];
   for (const d of docs) {
     const s = read(path.join(ROOT, d));
@@ -296,7 +296,7 @@ function checkDocNumbers(tools) {
   const docs = [
     'README.md',
     'portable/dist/使用说明.txt',
-    '.build/green/DeepSeekChatBox/使用说明.txt',
+    '.build/green/MindwaveChatBox/使用说明.txt',
   ];
   let checked = 0;
   for (const d of docs) {

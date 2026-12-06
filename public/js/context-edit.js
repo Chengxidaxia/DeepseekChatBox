@@ -1,5 +1,5 @@
 /**
- * 上下文编辑器（v1.18.3）
+ * 上下文编辑器（v1.18.3，v1.19.1 性能重写）
  *
  * 地址：/a/edit/s/<uuid> —— 就是把对话链接里的 chat 换成 edit。
  * 编辑时整条上下文是静止的：这里只渲染纯文本域，不挂流式、不跟随运行中的对话。
@@ -7,6 +7,14 @@
  *
  * v1.18.3 起把「系统提示词」也放进来了：它不在 messages 里，而是会话自己的设置，
  * 但它确实会作为第一条 system 消息发出去，所以列表最上面单独一张卡，改完一起保存。
+ *
+ * v1.19.1 性能：原来一次性渲染全部消息，且对每个 textarea 单独 autosize、
+ * 一次 rerender 还重复三遍。1756 条的会话实测挂载 11.9 秒、删一条 9 秒。
+ * 现在改为：
+ *   1) 尾部窗口分页（默认 PAGE 条），顶部「显示更早」按需展开 —— DOM 规模恒定
+ *   2) autosize 批量读写分离，一次 rerender 只触发一次强制布局
+ *   3) 改角色不重建列表，只改属性；系统提示词回来也不再重建
+ * items 始终持有全量数据，保存时照旧整份提交，分页不影响写回内容。
  */
 
 import { h, toast } from './util.js';
@@ -17,6 +25,11 @@ const ROLES = [
   { id: 'assistant', name: '助手' },
   { id: 'system', name: '系统' },
 ];
+
+/** 每次渲染的尾部窗口大小 */
+const PAGE = 100;
+const MIN_H = 38;
+const MAX_H = 480;
 
 let seq = 0;
 const newId = () => 'tmp' + (++seq) + Date.now().toString(36).slice(-4);
@@ -50,17 +63,32 @@ function roleName(id) {
   return (ROLES.find((r) => r.id === id) || ROLES[0]).name;
 }
 
-/** 文本域跟着内容长高（上限 480px）。
- *  未挂载时 scrollHeight 是 0，这里兜一个最小高度，别把框压成一条线。 */
+/** 单个文本域跟着内容长高。只用于用户正在输入的那个框。 */
 function autosize(ta) {
   ta.style.height = 'auto';
   const hgt = ta.scrollHeight || 0;
-  ta.style.height = Math.min(Math.max(hgt, 38), 480) + 'px';
+  ta.style.height = Math.min(Math.max(hgt, MIN_H), MAX_H) + 'px';
+}
+
+/**
+ * 批量撑开一组文本域：先全部置 auto，再全部读 scrollHeight，最后统一写回。
+ * 逐个 autosize 会在每条消息上触发两次强制布局（写→读→写），
+ * 100 条就是 200 次，1756 条就是 3500 次 —— 这是原来卡顿的主因。
+ * 这里把读写分开，整批只触发一次布局。
+ */
+function autosizeAll(rootEl) {
+  const tas = rootEl.querySelectorAll('.ctxedit-text');
+  const n = tas.length;
+  if (!n) return;
+  for (let i = 0; i < n; i++) tas[i].style.height = 'auto';
+  const hs = new Array(n);
+  for (let i = 0; i < n; i++) hs[i] = tas[i].scrollHeight || 0;
+  for (let i = 0; i < n; i++) tas[i].style.height = Math.min(Math.max(hs[i], MIN_H), MAX_H) + 'px';
 }
 
 /** 渲染整页编辑器，返回根节点 */
 export function renderContextEditor(conv) {
-  let items = linearize(conv).map((m) => ({
+  const items = linearize(conv).map((m) => ({
     id: m.id,
     role: m.role === 'system' ? 'system' : (m.role === 'assistant' ? 'assistant' : 'user'),
     content: String(m.content || ''),
@@ -77,6 +105,7 @@ export function renderContextEditor(conv) {
   const spBox = h('div', { class: 'ctxedit-item ctxedit-sys', 'data-role': 'system' });
   let bodyEl = null;
   let firstPaint = true;
+  let shown = PAGE;      // 当前从尾部展开的条数
 
   const renderSp = () => {
     spBox.replaceChildren();
@@ -116,33 +145,68 @@ export function renderContextEditor(conv) {
     requestAnimationFrame(() => autosize(ta));
   };
 
+  const updateCount = () => {
+    let u = 0; let a = 0; let s = 0;
+    for (const i of items) {
+      if (i.role === 'user') u++;
+      else if (i.role === 'assistant') a++;
+      else s++;
+    }
+    const spState = sp.value === null ? '…' : (sp.value && sp.value.trim() ? '已设置' : '跟随默认');
+    countEl.textContent = `${items.length} 条 · 用户 ${u} / 助手 ${a} / 系统 ${s} · 系统提示词 ${spState}`;
+  };
+
+  /** 重建列表（只渲染尾部 shown 条） */
   const rerender = () => {
-    const keep = bodyEl ? bodyEl.scrollTop : 0;
-    const wasBottom = bodyEl ? (bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 48) : true;
+    const total = items.length;
+    const start = Math.max(0, total - shown);
+    const beforeH = bodyEl ? bodyEl.scrollHeight : 0;
+    const beforeTop = bodyEl ? bodyEl.scrollTop : 0;
+    const wasBottom = bodyEl ? (beforeH - beforeTop - bodyEl.clientHeight < 48) : true;
+    const jumpBottom = firstPaint || wasBottom;
+    firstPaint = false;
 
     list.replaceChildren();
-    const sysCount = items.filter((i) => i.role === 'system').length;
-    countEl.textContent = `${items.length} 条 · 用户 ${items.filter((i) => i.role === 'user').length} / 助手 ${items.filter((i) => i.role === 'assistant').length} / 系统 ${sysCount}`
-      + ` · 系统提示词 ${sp.value && sp.value.trim() ? '已设置' : (sp.value === null ? '…' : '跟随默认')}`;
-
-    const insertBtn = (at) => h('button', {
-      class: 'ctxedit-insert', type: 'button', title: '在这里插入一条消息',
-      onclick: () => { items.splice(at, 0, { id: newId(), role: 'user', content: '', createdAt: 0 }); rerender(); },
-    }, ['+ 插入']);
-
+    updateCount();
     list.append(spBox);
-    if (!items.length) {
-      list.append(h('div', { class: 'ctxedit-empty', text: '这条对话还没有消息。点下面的按钮添加第一条。' }));
+
+    // 窗口之前还有没展开的消息：给一个「显示更早」入口
+    if (start > 0) {
+      list.append(h('button', {
+        class: 'ctxedit-more', type: 'button',
+        onclick: () => { shown += PAGE; rerender(); },
+      }, [`显示更早的 ${Math.min(PAGE, start)} 条（共 ${start} 条未展开）`]));
     }
 
-    items.forEach((m, i) => {
+    if (!total) {
+      list.append(h('div', { class: 'ctxedit-empty', text: '这条对话还没有消息。点下面的按钮添加第一条。' }));
+      list.append(h('button', {
+        class: 'ctxedit-insert', type: 'button', title: '在这里插入一条消息',
+        onclick: () => { items.splice(0, 0, { id: newId(), role: 'user', content: '', createdAt: 0 }); rerender(); },
+      }, ['+ 插入']));
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (let k = start; k < total; k++) {
+      const m = items[k];
+      const gi = k;   // 全局索引，splice 用
+
+      const badge = h('span', { class: 'ctxedit-badge', text: roleName(m.role) });
       const roleSel = h('select', { class: 'ctxedit-role' });
       for (const r of ROLES) {
         const o = h('option', { value: r.id, text: r.name });
         if (r.id === m.role) o.selected = true;
         roleSel.append(o);
       }
-      roleSel.addEventListener('change', () => { m.role = roleSel.value; rerender(); });
+      const item = h('div', { class: 'ctxedit-item ctxedit-msg', 'data-role': m.role });
+      // 改角色只需改这张卡的属性与标签，不重建整份列表
+      roleSel.addEventListener('change', () => {
+        m.role = roleSel.value;
+        item.setAttribute('data-role', m.role);
+        badge.textContent = roleName(m.role);
+        updateCount();
+      });
 
       const ta = h('textarea', { class: 'ctxedit-text', rows: 1, placeholder: '内容为空的消息不会写进上下文' });
       ta.value = m.content;
@@ -150,40 +214,44 @@ export function renderContextEditor(conv) {
 
       const del = h('button', {
         class: 'icon-btn ctxedit-del', type: 'button', title: '删除这条',
-        onclick: () => { items.splice(i, 1); rerender(); },
+        onclick: () => { items.splice(gi, 1); rerender(); },
       }, ['删除']);
 
-      list.append(h('div', { class: 'ctxedit-item ctxedit-msg', 'data-role': m.role }, [
+      item.append(
         h('div', { class: 'ctxedit-head' }, [
-          h('span', { class: 'ctxedit-badge', text: roleName(m.role) }),
+          badge,
           roleSel,
-          h('span', { class: 'ctxedit-idx', text: '#' + (i + 1) }),
+          h('span', { class: 'ctxedit-idx', text: '#' + (gi + 1) }),
           del,
         ]),
         ta,
-      ]), insertBtn(i + 1));
-    });
-
-    if (!items.length) list.append(insertBtn(0));
-
-    // 文本域先按内容撑开，再决定滚动位置（不撑开的话 scrollHeight 偏小，滚不到真正底部）
-    for (const ta of list.querySelectorAll('.ctxedit-text')) autosize(ta);
-
-    if (bodyEl) {
-      // 进入时一律落在底部（最近的消息）；之后只有原本就在底部才跟随，否则保持原位。
-      // 首帧渲染时节点刚 append、还没进文档，scrollHeight 是 0，所以要等一帧再量。
-      const jumpBottom = firstPaint || wasBottom;
-      firstPaint = false;
-      const apply = () => {
-        if (!bodyEl) return;
-        for (const ta of list.querySelectorAll('.ctxedit-text')) autosize(ta);
-        bodyEl.scrollTop = jumpBottom ? bodyEl.scrollHeight : keep;
-      };
-      requestAnimationFrame(() => { apply(); setTimeout(apply, 32); });
+      );
+      frag.append(item);
+      frag.append(h('button', {
+        class: 'ctxedit-insert', type: 'button', title: '在这里插入一条消息',
+        onclick: () => {
+          items.splice(gi + 1, 0, { id: newId(), role: 'user', content: '', createdAt: 0 });
+          // 插在窗口之前时把窗口撑大一条，保证新条目可见
+          if (gi + 1 < start) shown += 1;
+          rerender();
+        },
+      }, ['+ 插入']));
     }
+    list.append(frag);
+
+    // 撑开高度 + 复位滚动。节点刚 append 时若还没进文档，scrollHeight 会是 0，
+    // 所以延一帧再做一次兜底（只针对窗口内的 ~100 条，成本可忽略）。
+    const apply = () => {
+      if (!bodyEl) return;
+      autosizeAll(list);
+      if (jumpBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
+      else bodyEl.scrollTop = beforeTop + (bodyEl.scrollHeight - beforeH);
+    };
+    requestAnimationFrame(apply);
+    setTimeout(apply, 32);
   };
 
-  // 拉一次「生效的系统提示词 + 来源」，拿到后补进最上面那张卡
+  // 拉一次「生效的系统提示词 + 来源」，拿到后只补最上面那张卡，不重建列表
   const loadSystemPrompt = async () => {
     try {
       const r = await fetch(`/api/conversations/${encodeURIComponent(conv.id)}/context`);
@@ -199,7 +267,7 @@ export function renderContextEditor(conv) {
       sp.source = '';
     }
     renderSp();
-    rerender();
+    updateCount();
   };
 
   const save = async (btn) => {
