@@ -22,7 +22,7 @@ function createTools({
   dataDir = '',
   cpl = null,
 }) {
-  const hostContext = { store, upstream, log, dataDir };
+  const hostContext = { store, upstream, log, dataDir, cpl };
 
   if (!cpl) {
     const toolset = createToolset(hostContext);

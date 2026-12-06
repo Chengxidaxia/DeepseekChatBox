@@ -11,7 +11,10 @@
  *   - 不写会话、不碰 run 状态，只负责「给我 history 和设置，我给你一个能发出去的 payload」
  */
 
-const { pickTools, COMPACT_STABLE_ORDER, capOf } = require('./toolpick.cjs');
+const { capOf } = require('./toolpick.cjs');
+
+/** 模型侧插件工具的命名分隔符：第三方工具是 `ns__id`，内置工具是裸名 */
+const TOOL_SEP = '__';
 
 const DEFAULT_PRICES = {
   // 人民币 / 百万 token。只用于估算，settings.prices 可逐项覆盖。
@@ -311,44 +314,38 @@ function createChatCore({ store, tools, log = console.log, debug = null, fetchIm
 
     let localWebSearch = false;
     let localWebFetch = false;
-    const stable = [];
-    const compactStableSeen = [];
     if (!officialWeb) {
-      // 取全量定义：服务端本来就全在内存，不像前端要按开关决定拉不拉。
-      // 本地工具总开关只影响下面「是否走 pickTools」，不影响联网工具进常驻段。
+      /* 内置工具**全量、固定顺序**下发，不再按 query 检索。
+       *
+       * 原因（实测 .build/probe-cache-tools.cjs）：tools 序列化后排在 messages 之前，
+       * 末尾追加一个工具就会让后面整段正文的 prompt 缓存失效（1080 token 正文 → 只命中 128），
+       * 重排更是连 system 段都不命中。所以「动态挑选」本身就是在拿缓存换工具数，
+       * 而 44 个工具的完整 schema 一共才 9k token —— 全给反而最省。
+       *
+       * 插件工具（名字带 ns:）一律不进 tools，走固定的 list_pt / call_pt 入口：
+       * 用户装卸插件不会再改变 tools，缓存不受影响。
+       */
       const defs = definitions();
+      const keep = [];
       for (const def of defs) {
+        const fn = def?.function;
+        if (!fn?.name) continue;
+        if (fn.name.includes(TOOL_SEP)) continue;            // 插件工具走 list_pt/call_pt
         const web = def?.meta?.web;
-        if (web === 'search' && useSearch) { stable.push(def.function.name); localWebSearch = true; }
-        else if (web === 'fetch' && useReadUrl) { stable.push(def.function.name); localWebFetch = true; }
-        else if (def?.function?.name === 'find_tool' && s.localTools !== false) stable.push('find_tool');
-        else if (s.localTools !== false && COMPACT_STABLE_ORDER.includes(def?.function?.name)) compactStableSeen.push(def.function.name);
-      }
-      for (const n of COMPACT_STABLE_ORDER) if (compactStableSeen.includes(n)) stable.push(n);
-      const late = [...new Set(foundTools || [])].filter((n) => !stable.includes(n));
-      if (s.localTools !== false) {
-        const picked = pickTools(defs, toolQuery, {
-          topK: Number(s.toolTopK) || 8,
-          stable,
-          late,
-          usedTools,
-          sticky: stickyTools,
-          enabled: true,
-          cmdEnabled: s.cmdEnabled === true,
-          evalEnabled: s.evalEnabled === true,
-          subAgentEnabled: s.subAgentEnabled !== false,
-        });
-        list.push(...picked.defs);
-        stableToolNames = picked.stableNames;
-      } else {
-        for (const def of defs) {
-          if (!stable.includes(def?.function?.name)) continue;
-          const clean = { ...def };
-          delete clean.meta;
-          list.push(clean);
+        if (web === 'search') { if (!useSearch) continue; localWebSearch = true; }
+        else if (web === 'fetch') { if (!useReadUrl) continue; localWebFetch = true; }
+        else {
+          if (s.localTools === false) continue;              // 本地工具总开关：只留联网
+          if (def?.meta?.cmd && s.cmdEnabled !== true) continue;
+          if (def?.meta?.browser && s.evalEnabled !== true) continue;
+          if (def?.meta?.subagent && s.subAgentEnabled === false) continue;
         }
-        stableToolNames = list.map((t) => t.function?.name).filter(Boolean);
+        const clean = { ...def };
+        delete clean.meta;
+        keep.push(clean);
       }
+      list.push(...keep);
+      stableToolNames = keep.map((t) => t.function?.name).filter(Boolean);
     } else {
       stableToolNames = list.map((t) => t.type || t.function?.name).filter(Boolean);
     }

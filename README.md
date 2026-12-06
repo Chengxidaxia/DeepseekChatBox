@@ -1,6 +1,6 @@
 # Mindwave ChatBox
 
-> 当前版本 **v1.19.0**（版本号与唯一版本号规则见 §9）
+> 当前版本 **v1.19.1**（版本号与唯一版本号规则见 §9）
 
 基于 DeepSeek 官方 API 的**本地全功能对话客户端**，界面按 `chat.deepseek.com` 的实际设计令牌复原（浅色 / 深色两套），无构建步骤、无外部 CDN 依赖，`node server.mjs` 即可运行。
 
@@ -235,29 +235,35 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 | `peak_status` | 当前 DeepSeek 峰谷时段 | 北京时间、当前峰/谷、计价规则、下次切换时间（不含法定节假日/调休） |
 | `compress_history` | 压缩对话上下文 | 把较早消息交给子模型摘要，保留最近 N 条原文，返回新序列与节省的 token；不自动改写历史 |
 | `cmd` | **【危险】本机 cmd 执行命令** | 退出码 + stdout/stderr；默认关闭，见下 |
+| `list_pt` | **插件工具清单** | 列出第三方插件注册的工具名与完整参数定义（含签名） |
+| `call_pt` | **调用插件工具** | 按 `ns__方法名` 调用，`args` 与 `list_pt` 返回的 schema 一致 |
+| `cpl` | **插件加载器本体** | 运行状态（版本 / 模式 / 目录 / 开关）、注册表统计、hook 点与订阅者、插件日志、插件 API 目录；`action=` `status`/`hooks`/`api`/`logs`/`plugins`/`info` |
+| `tool_doc` | **查工具的完整说明** | 按 `name` 取参数 schema（类型 / 必填 / 枚举 / 默认值）与所需开关；名字不确定时用 `q` 按用途搜 |
 
 - **对话端口**（v1.17.2）：`POST /api/chat/stream`（SSE 事件流）、`POST /api/chat/abort`、
   `POST /api/chat/tool-result`（浏览器 eval 委托回传）、`GET /api/chat/status`、
   `GET /api/chat/pending`、`POST /api/chat/measure`（上下文分段计量）、`POST /api/chat/send`（非流式，给插件/脚本）。
 - **对话循环在服务端**（v1.17.2）：浏览器只 `POST /api/chat/stream` 收事件、渲染 DOM。
-  请求构造、上下文裁剪、工具检索与执行、轮次控制、结果回填、落盘全在 `server/chat-run.cjs`，
+  请求构造、上下文裁剪、工具执行、轮次控制、结果回填、落盘全在 `server/chat-run.cjs`，
   Key 与工具实现都不出本机。
 - 工具定义由 `GET /api/tools/definitions` 下发（调试/外部调用用），主链路里由服务端直接取用
 - 定义里的 `meta.web`（`search` / `fetch`）供服务端区分「联网工具」与「本地工具」，出请求前会被剥掉；
   `meta.cmd` / `meta.browser` / `meta.subagent` 用于按对应开关过滤
-- **工具按需加载（搜索引擎）**：44 个工具如果每次全量声明，光定义就约 5800 tokens/轮
-  （新增这 6 个只多约 250 tokens，因为描述都控制在两行内）。
-  现在用 `server/toolpick.cjs` 的 BM25 检索（v1.17.2 从 `public/js/tool-search.js` 整体搬来）：工具名 + 强关键词 + 描述分词打分，
-  每轮只下发与当前问题相关的工具（设置 → 生成 → 「工具按需加载」可选 4/8/16/全部）。
-  实测「算 128×0.85」只下发 calculator（约 150 tokens，省 97%）；
-  **已在对话里调用过的工具会自动保留**，多轮工具循环不会断链。
-- **模型自己找工具（v1.9.0）**：`find_tool` 元工具常驻下发。模型判断现有工具不够用时，
-  自己调 `find_tool(query)` 搜索工具目录 → 服务端返回匹配工具的名字/描述/参数 →
-  服务端把这些名字记入 `foundTools`，下一轮自动追加进 `tools`，模型直接调用。
-  实测「算一下折扣」→ calculator + percentage，「检查端口」→ port_check。
-  - **`list` 子指令（本次新增）**：`find_tool({action:"list"})`（或 `query:"list"/"全部"`）直接返回全部
-    工具目录（名字 + 一句话说明，按 60 字截断），并把它们一并加入下一轮可用；
-    `cmd` 未开启时不会出现在目录里。空参数调用会提示「想列出全部工具请传 action="list"」。
+- **工具全量下发，不做检索**（v1.19.1 起）：47 个内置工具的完整 schema 一共约 7.6k tokens，
+  一次全部声明。**不是偷懒，是缓存决定的**：实测（`.build/probe-cache-tools.cjs`）tools 序列化后排在
+  messages **之前**，末尾追加一个工具就会让后面整段正文的 prompt 缓存失效（1080 token 正文只命中 128），
+  重排连 system 段都不命中。按需加载省下的几千 token，换来的是一次换话题就把几十万 token 按全价重算。
+  - `server/toolpick.cjs` 的 BM25 检索与 `COMPACT_STABLE_ORDER` 保留，但主链路不再调用；
+    `find_tool` 元工具已移除（全量下发后没有检索的必要）。
+  - **描述能省则省**：名字能说明用法的（`calculator` / `hash_text` / `dns_lookup`…）不写 description，
+    只留参数 schema；只有模式、开关、风险语义才写一句话。
+- **插件工具走两个固定入口**：第三方插件的工具（模型侧名 `ns__id`）**不进 `tools` 字段**，
+  而是由 `list_pt`（列方法签名）和 `call_pt`（按 `ns__id` 调用）转发。
+  插件装/卸只改变这两个工具的返回值，`tools` 一字不变，缓存不受影响。
+  代价是插件工具多一跳，但插件调用本来就是低频操作。
+- **描述精简后的查询入口**：`tool_doc` 按名字（或 `q` 关键词）取回单个工具的完整参数与开关要求；
+  `cpl` 描述的是**加载器本身**（版本 / 模式 / 注册表统计 / hook 订阅 / 插件日志 / API 目录），
+  不是插件清单，写插件和排查 hook 不生效时用。
 - `token_count` 用官方 `DeepSeek-V4.1-Flash` 的 `tokenizer.json`（6.4 MB，存 `public/vendor/tokenizer/`），
   自研 Node BPE 实现（`server/tokenizer-core.cjs`，零依赖）：预分词三条正则 + ByteLevel 映射 + merges 合并。
   V3 / R1 / V4-Pro / V4.1-Flash 共用同一份 128000 基础词表，所以一个词表覆盖全部模型。
@@ -347,7 +353,7 @@ mixin 的 `target` 有三种：
 
 | 写法 | 作用对象 |
 |---|---|
-| `'web_search'` / `'cdcptools:web_search'` / `'ns:id'` | 单个工具，**含 44 个内置工具** |
+| `'web_search'` / `'cdcptools:web_search'` / `'ns:id'` | 单个工具，**含 47 个内置工具** |
 | `'hook:message.before_send'` | 宿主流程点，**169 个 hook 点全部可挂**，`replace` 即接管 |
 | `'*'` | 所有工具 + 所有 hook（审计 / 限流这类横切逻辑） |
 
@@ -517,7 +523,7 @@ cdcp.run()          # 必须调用：上报注册项并进入主循环
 - 元数据全部由服务端下发，前端不写死：**权限**取自插件自己的 `spec.permissions` / `data.json`（内置插件也逐个声明，`cdcp` 是空数组＝不调用扩展接口），**图标**走 `iconUrl`（内置 → `/assets/plugin-*.png`，第三方 → `/api/cpl/icon/<ns>`），新增内置插件不用改前端
 - 详情里的**「实现」**一行说明插件是用什么形式写的：内置插件是「内置模块（服务端 js，不经过插件包）」，第三方是「N 个 JSON 方法」「N 个脚本」。
   内置插件的 **方法/脚本计数本来就是 0** —— 它们不走 `data.json` 方法也不走 js/py 脚本，而是由 `registerBuiltinSync` 直接注册；
-  真实的产出体现在「接口」一行的工具数上（`cdcptools` = 44 个工具）
+  真实的产出体现在「接口」一行的工具数上（`cdcptools` = 46 个工具）
 
 #### 插件清单 `data.json`：前置与加载顺序
 
@@ -688,7 +694,7 @@ PCIe 往返和实现风险（Node 22 也没内置 WebGPU）。
 | 会话草稿与思考块 | v1.15.0 | 输入草稿按会话保留（内存）、历史思考块展开状态不被重绘重置 |
 | **CPL 扩展加载器** | v1.16.0 | 插件 zip 安装 / 启停 / 卸载 / 热重载；169 个 hook + 203 个 API；json / js / ts / py / lua / ruby 六种写法 |
 | 插件管理独立页 | v1.16.0 | 插件管理器是整页 `/cpl`（云端走 `#/cpl`），设置里点「插件」直接跳转，不再占用设置弹窗 |
-| 内置工具插件化 | v1.16.0 | 44 个内置工具全部通过 CPL 注册表登记，以后加工具走同一套注册 |
+| 内置工具插件化 | v1.16.0 | 内置工具全部通过 CPL 注册表登记（当时 46 个），以后加工具走同一套注册 |
 | 上下文压缩 `compress_history` | v1.16.0 | 调子模型压缩历史，保留最近 N 条，报告节省 token |
 | 上下文压缩修复 | v1.16.1 | 修云端专版取不到会话、token 统计恒为 0；预演在「压不动」时给出明确说明 |
 | 工具轮次上限 1024 | v1.16.0 | 单次回复内「请求工具 → 执行 → 再请求」的往返上限从 10 提到 1024 |
@@ -726,7 +732,7 @@ deepseek-chatbox/
 ├─ server/chat-core.cjs    对话请求构建 + 上游流式客户端（SSE 解析、错误归一）
 ├─ server/chat-run.cjs     agent loop：轮次、工具执行、eval 委托、落盘、孤儿恢复
 ├─ server/sse.cjs          下行 SSE 写入器（头 / 心跳 / 事件序列化）
-├─ server/toolpick.cjs     工具检索（BM25 + 中文 2-gram + 别名）
+├─ server/toolpick.cjs     工具能力标记（capOf）；旧 BM25 检索保留但主链路不再调用
 ├─ server/tokenizer-core.cjs  BPE 分词（词表 + merges，结果只算一次并缓存）
 ├─ server/tokenizer-pool.cjs  分词线程池：worker 并行 + sha1 结果缓存（data/token-cache.json）
 ├─ server/tokenizer-worker.cjs worker 侧实现（SEA 下由 build 注入源码，eval 启动）
@@ -750,7 +756,7 @@ deepseek-chatbox/
 │     ├─ tools.plugin.cjs  内置工具插件 cdcptools：把实现逐项注册进注册表
 │     └─ tools/
 │        ├─ index.cjs      组合入口（createToolset / call / 视图，不含实现细节）
-│        ├─ defs.cjs       44 个工具的 function calling schema
+│        ├─ defs.cjs       46 个工具的 function calling schema
 │        ├─ impl/          按领域拆的实现：account / web / text / codec / numeric / system
 │        └─ lib/           底层能力：html / net / search / calc / qr / shell / toolindex / subagent
 ├─ docs/                   CPL 接口文档（由 scripts/gen-docs.mjs 从源码生成，同时发布到 GitHub Wiki）
@@ -759,7 +765,7 @@ deepseek-chatbox/
 │  ├─ cpl-langs.md         Lua / Ruby 插件
 │  ├─ cpl-api.md           203 个 API 全表
 │  ├─ cpl-hooks.md         169 个 hook 全表
-│  └─ builtin-tools.md     44 个内置工具清单
+│  └─ builtin-tools.md     47 个内置工具清单
 ├─ data/                   运行时生成：设置 / 对话 / 附件 / 备份
 ├─ package.json
 ├─ Dockerfile / docker-compose.yml / .dockerignore  Linux 与容器部署，见 §3.3 / §3.4

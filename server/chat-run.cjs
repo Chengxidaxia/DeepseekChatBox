@@ -190,13 +190,6 @@ function createChatRuns({
       const foundTools = [];
       for (const m of history) {
         for (const tc of m.toolCalls || []) if (tc?.function?.name) usedTools.push(tc.function.name);
-        for (const rec of m.toolResults || []) {
-          if (rec?.name !== 'find_tool') continue;
-          const data = typeof rec.data === 'string' ? (() => { try { return JSON.parse(rec.data); } catch { return null; } })() : rec.data;
-          if (Array.isArray(data?.names)) foundTools.push(...data.names);
-          const m2 = /名字：([^\n]+)/.exec(rec.content || '');
-          if (m2) for (const n of m2[1].split(',').map((x) => x.trim())) if (/^[a-z_]+$/.test(n)) foundTools.push(n);
-        }
       }
       const st = sticky.get(conv.id);
       const stickyTools = st && nowMs() - st.at < KEEP_MS ? st.names : [];

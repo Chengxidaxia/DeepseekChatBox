@@ -17,6 +17,8 @@ const textImpl = require('./impl/text.cjs');
 const codecImpl = require('./impl/codec.cjs');
 const calcImpl = require('./impl/numeric.cjs');
 const systemImpl = require('./impl/system.cjs');
+const pluginsImpl = require('./impl/plugins.cjs');
+const tooldocImpl = require('./impl/tooldoc.cjs');
 const { htmlToText, decodeBuf, sniffCharset, dropNoiseBlocks, pickMainHtml } = require('./lib/html.cjs');
 const { qrMatrix, qrCapacity, QR_MAX_VERSION } = require('./lib/qr.cjs');
 const { shortDate } = require('./lib/search.cjs');
@@ -27,7 +29,7 @@ const { searchToolDefs } = require('./lib/toolindex.cjs');
  * 这是 cdcptools 插件的**实现**，由 tools.plugin.cjs 引入并注册；
  * server/tools-core.cjs 只是兼容壳，不再持有实现。
  */
-function createToolset({ store, upstream = 'https://api.deepseek.com', log = console.log, dataDir = '' }) {
+function createToolset({ store, upstream = 'https://api.deepseek.com', log = console.log, dataDir = '', cpl = null }) {
   function authHeaders() {
     const key = store.getApiKey();
     return key ? { authorization: 'Bearer ' + key, accept: 'application/json' } : { accept: 'application/json' };
@@ -51,7 +53,7 @@ function createToolset({ store, upstream = 'https://api.deepseek.com', log = con
   }
 
   const ctx = {
-    store, log, dataDir, definitions, upstreamJson, fmtMoney,
+    store, log, dataDir, cpl, definitions, upstreamJson, fmtMoney,
     call: (name, args, callCtx) => call(name, args, callCtx),   // 延迟绑定，call 在下方定义
   };
 
@@ -63,6 +65,8 @@ function createToolset({ store, upstream = 'https://api.deepseek.com', log = con
     codecImpl(ctx),
     calcImpl(ctx),
     systemImpl(ctx),
+    pluginsImpl(ctx),
+    tooldocImpl(ctx),
   );
 
   // 旧名兼容（v1.18.0 起 cmd_run → cmd），直调与注册表两条路径都要认

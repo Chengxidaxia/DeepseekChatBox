@@ -582,26 +582,9 @@ export function openSettings({ onChange, standalone = false, back = '/', tab: in
         switchRow('本地工具（function calling）',
           '让模型可以调用本机工具：余额、模型、时间、历史、用量、联网搜索/抓取，以及计算、哈希、编解码、JSON、统计、UUID、随机数等小工具。密钥留在服务端。',
           settings.localTools, (v) => { saveSettings({ localTools: v }); onChange?.({ localTools: true }); }),
-        (() => {
-          const seg = h('div', { class: 'seg' });
-          for (const n of [4, 8, 16, 999]) {
-            const label = n === 999 ? '全部' : String(n);
-            const b = h('button', { type: 'button', class: (Number(settings.toolTopK) || 8) === n ? 'on' : '', text: label });
-            b.addEventListener('click', () => {
-              saveSettings({ toolTopK: n });
-              onChange?.({ toolTopK: true });
-              render();
-            });
-            seg.append(b);
-          }
-          return h('div', { class: 'field', style: { marginTop: '10px' } }, [
-            h('label', { text: '工具按需加载（省 token）' }),
-            seg,
-            h('div', { class: 'help', html:
-              '每次请求只把与当前问题相关的工具声明给模型（BM25 检索：工具名 + 关键词 + 描述），'
-              + '已调用过的工具会自动保留，多轮工具循环不会断。<strong>关闭/全部</strong>则退回一次声明所有工具（约 5000 tokens）。' }),
-          ]);
-        })(),
+        h('div', { class: 'help', style: { marginTop: '8px' }, text:
+          '内置工具一次全部声明（约 9k tokens）。不做「按需加载」是刻意的：工具声明排在对话正文之前，'
+          + '工具列表一变，上游对整段正文的缓存就失效，反而更贵。插件工具不进声明，走 list_pt / call_pt 入口。' }),
       ]),
       section('子智能体（sub_agent）', [
         switchRow('启用子智能体',

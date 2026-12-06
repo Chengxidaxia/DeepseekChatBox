@@ -1,52 +1,55 @@
 # 内置工具清单
 
-> v1.19.1 内置 **44 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
+> v1.19.1 内置 **47 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
 > 模型侧仍然是裸名调用（`current_time` 等），与历史行为完全兼容。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/builtin/tools/defs.cjs` 生成。
 
 | 工具 | 说明 |
 | --- | --- |
-| `get_balance` | 查询当前 DeepSeek 账号余额（总余额、赠金、充值余额、是否可用）。用户问「我还有多少钱/余额」时使用。 |
-| `list_models` | 列出当前可用的 DeepSeek 模型，包含 id、上下文窗口、最大输出与是否支持图片输入。 |
-| `current_time` | 获取本机的当前日期、时间、星期与时区。用户问「现在几点/今天几号」时使用。 |
-| `peak_status` | 查看当前 DeepSeek 峰谷时段（北京时间）：峰时还是谷时、计价规则与下次切换时间。 |
-| `compress_history` | 压缩对话上下文：把较早的消息交给子模型摘要成一段，保留最近若干条原文，返回新的消息序列与节省的 token 数。上下文快满、或用户要求「压缩历史 / 精简上下文 / 省点 token」时使用。 |
-| `search_history` | 按关键词搜索本地历史对话，返回匹配的对话标题、时间和出处片段。scope=local 只在当前这条对话里找（翻本会话之前说过什么），scope=global 在所有对话里找（找别的会话里聊过的内容，默认）。用户提到「之前聊过的…」「刚才说的…」时使用。 |
-| `usage_stats` | 统计本地保存的对话数量、消息条数，以及累计输入/输出 token 与缓存命中情况。scope=local 只统计当前这条对话（这个会话用了多少 token），scope=global 统计所有对话（默认）。用户问「这个对话花了多少」「本次聊了多久多少 token」用 local；问「一共用了多少」用 global。 |
-| `web_search` | 联网搜索（本机执行，走 Bing 等搜索引擎）。返回标题、链接与摘要，用于获取实时或你不确定的信息：新闻、价格、版本发布、人物近况、赛事比分、政策法规、产品参数等。拿到结果后若摘要不足以回答，再调用 fetch_url 打开其中最相关的 1-3 个链接读原文。 |
-| `fetch_url` | 抓取指定网页并提取正文纯文本（自动去导航、脚本与广告，超长会截断）。用于打开搜索结果里的链接、核对原文，或读取用户给出的网址。只支持公开的 http / https 页面。 |
-| `calculator` | 计算数学表达式。支持 + - * / % ^ 括号、sqrt/abs/round/floor/ceil/min/max/pow/log/exp 函数与 PI、E 常量。用户要算账、换算、求值且不想自己按计算器时使用。 |
-| `hash_text` | 计算文本的哈希值（十六进制）：MD5 / SHA1 / SHA2（sha224/sha256/sha384/sha512）/ SHA3（sha3-224/sha3-256/sha3-384/sha3-512）。用于校验、生成摘要、比对文件指纹文本。 |
-| `base64_codec` | Base64 编码或解码文本（UTF-8 安全，支持中文）。 |
-| `url_codec` | URL 编码 / 解码一段文本（encodeURIComponent / decodeURIComponent）。 |
-| `json_format` | 校验并格式化 JSON 文本，可按点路径提取其中一段。用户给了 JSON 串要整理、校验或取某个字段时使用。 |
-| `text_stats` | 统计文本的字符数、字数、行数、段落数、中英文词数。用户要数文章字数、统计行数时使用。 |
-| `uuid_gen` | 生成 UUID v4 随机标识符，可一次生成多个。 |
-| `random_pick` | 在给定范围内取随机整数，或从候选列表里随机抽取若干项。用户要抽签、随机选时使用。 |
-| `dns_lookup` | 把域名解析为 IPv4/IPv6 地址（本机 DNS）。用户问某个域名对应什么 IP、或要确认域名能否解析时使用。 |
-| `port_check` | 探测目标主机端口是否可连通（TCP 连接测试）。用户问某个服务端口通不通、网站/游戏服务器是否在线时使用。 |
-| `http_request` | 发送一个 HTTP 请求，返回状态码、响应头摘要和正文片段（默认前 6000 字）。用于调公开 API、查看网页状态或接口返回。仅允许公网 http(s)，本机与保留地址会被拒绝。 |
-| `local_ip` | 列出本机的 IPv4/IPv6 网络接口地址（网卡名与 IP）。用户问本机 IP、局域网 IP 时使用。 |
-| `base_convert` | 数字进制转换：2 / 8 / 10 / 16 之间互转。用户要二进制、十六进制与十进制互转时使用。 |
-| `percentage` | 百分比计算：求占比、增长率、折扣价、A 占 B 的百分比、在原价上加减百分比。用户要算折扣、涨幅、占比时使用。 |
-| `date_diff` | 计算两个日期之间相差的天数/小时/分钟，或某日期距今多久。用户问间隔多少天、倒计时、已经过去多久时使用。 |
-| `unit_convert` | 常用单位换算：长度（km/m/cm/mm/inch/ft/mile）、重量（kg/g/lb/oz）、温度（C/F/K）、数据大小（B/KB/MB/GB/TB）、时间（s/min/h/day）。 |
-| `regex_test` | 用正则匹配文本，返回匹配结果与分组（支持命名组）。用户要验证正则、提取文本片段、批量查找时用。 |
-| `diff_text` | 逐行比较两段文本，返回新增行、删除行与未变化行数。用户要对比两段文字/代码差异、看改了什么时用。 |
-| `csv_json` | CSV 与 JSON 互转：toJson 把 CSV 文本（首行为表头）转成对象数组，toCsv 把对象数组转成 CSV。用户要转换表格数据、导出导入数据时用。 |
-| `slugify` | 把标题/中文文本转成 URL 或文件名安全的标识（小写、去符号、空格转连字符；中文默认保留，可转拼音式占位）。用户要生成链接别名、文件名、锚点时用。 |
-| `password_gen` | 生成随机密码并估算强度。可指定长度、是否包含大小写/数字/符号、排除易混淆字符。用户要生成安全密码或令牌时用。 |
-| `id_validator` | 校验常见编号格式：中国身份证（含校验位）、邮箱、中国大陆手机号、IPv4、UUID。用户要验证填的号码/邮箱/地址是否合法时用。 |
-| `timestamp_convert` | 时间戳与日期互转：秒/毫秒时间戳转可读日期，或日期字符串转时间戳，支持时区偏移。用户问某时间戳是什么时间、或要拿日期的时间戳时用。 |
-| `json_minify` | 压缩 JSON：去掉空白与换行，保留结构。用户要把 JSON 压成一行、减小体积时用（与 json_format 相反）。 |
-| `token_count` | 用 DeepSeek V4.1-Flash 分词器（API 名 deepseek-flash，与 V4-Pro/V3 共用词表）精确计算文本的 token 数，可返回每个 token 的 id 与片段。用户问这段文字多少 token、是否超上下文、估算费用时用。本地离线计算，不调用 API、不产生费用。 |
-| `qr_text` | 把文本或网址生成二维码，保存成本机 PNG 图片并返回文件路径与尺寸；也可以返回终端字符画。用户要生成二维码、让手机扫码打开链接时用。支持到版本 40（单张最多 2953 字节 @L 级），内容 16KB 以内会自动切成多张并按 #i/N 编号。 |
-| `stat_calc` | 对一串数字做统计：个数、总和、均值、中位数、众数、最值、极差、方差与标准差（样本/总体）、四分位数与 IQR、异常值。用户要算平均值、波动、分位数、找离群点时用。 |
-| `hex_view` | 十六进制查看与还原：toHex 把文本转成带偏移和 ASCII 侧栏的 hex dump；fromHex 把十六进制串（支持空格、0x、逗号分隔）还原成文本。用户要看字节、读二进制残留、还原 hex 串时用。 |
-| `color_convert` | 颜色格式互转与对比度计算：输入 #RRGGBB、rgb()、hsl() 或 color 名称，输出 HEX、RGB、HSL、HSV、相对亮度、与白/黑的 WCAG 对比度，并判断偏深还是偏浅。用户调色、检查文字可读性时用。 |
-| `text_kit` | 文本批量处理工具箱：dedupe 去重、sort 排序（字典/数字/长度）、trim 清理空行与多余空白、wrap 加前后缀、split 按分隔符拆行、case 命名风格转换（camel/snake/kebab/pascal/const/upper/lower/title）。用户要整理名单、清洗数据、改命名风格时用。 |
-| `aes_crypto` | AES 对称加解密（CBC/GCM/ECB）：支持 hex/base64 编码的 key 与 iv，GCM 会返回 auth tag。用户要解接口加密参数、复现前端加密结果、校验对称加解密时用。key 长度必须是 16/24/32 字节（128/192/256 位）。 |
-| `find_tool` | 搜索本机可用的工具目录，或用 action="list" 列出全部工具。当你觉得现有工具不够用、或需要确认有没有能做某件事的工具时调用它。传入任务描述会返回最相关的工具及完整参数定义；传 action="list" 则返回全部工具的名字与一句话说明。返回的工具会在下一轮自动可用，可直接调用。 |
-| `sub_agent` | 把一件独立的事交给子智能体去做，拿回它的结论。target=cloud 用你自己的 DeepSeek API Key 调官方接口（消耗额度、能力强）；target=local 用本机模型：Ollama 原生协议或任意 OpenAI 兼容接口（地址/Key/模型/思考强度/工具调用/图片输入都在设置里配）。子智能体继承当前会话的系统提示与工具链，可多轮调用工具。target=local 且 action=config 可读写本地子智能体配置，action=test 测试接口连通性。 |
-| `eval` | 【危险】在当前浏览器标签页执行一段 JavaScript（支持顶层 await），返回 console 输出与表达式值。代码只运行在用户自己的浏览器里，碰不到服务器，但能读本页 localStorage（含 API Key）与登录态——只执行你信任的代码。默认关闭，需在设置里打开「eval」开关。 |
-| `cmd` | 【危险】在本机执行 shell 命令并返回输出（Windows 走 cmd.exe，Linux/macOS 走 sh -c；v1.18.0 前叫 cmd_run）。只在用户明确要求执行本机命令、且设置里开启了「命令执行」开关时可用。可以运行 dir、ipconfig、ping、type 等任意 cmd 指令。有 30 秒默认超时与输出上限；工作目录可用 cwd 指定。 |
+| `get_balance` | 无参数 |
+| `list_models` | 无参数 |
+| `current_time` | 无参数 |
+| `peak_status` | 峰谷时段与下次切换时间。 |
+| `compress_history` | 压缩较早上下文：摘要成一段，返回新消息序列与节省的 token。 |
+| `search_history` | 搜索历史对话。scope=local 当前对话；global 全部（默认）。 |
+| `usage_stats` | 用量统计。scope=local 当前对话；global 全部（默认）。 |
+| `web_search` | `query, count?` |
+| `fetch_url` | `url, max_chars?` |
+| `calculator` | `expression, precision?` |
+| `hash_text` | `text, algorithm?` |
+| `base64_codec` | `text, mode?` |
+| `url_codec` | `text, mode?` |
+| `json_format` | `json, indent?, path?` |
+| `text_stats` | `text` |
+| `uuid_gen` | `count?` |
+| `random_pick` | `min?, max?, items?, count?, unique?` |
+| `dns_lookup` | `hostname, family?` |
+| `port_check` | `host, port, timeout_ms?` |
+| `http_request` | `url, method?, headers?, body?, max_chars?` |
+| `local_ip` | 无参数 |
+| `base_convert` | `value, from?, to?` |
+| `percentage` | 占比 / 增长率 / 折扣 / 增减百分比。 |
+| `date_diff` | `from?, to?` |
+| `unit_convert` | `value, from, to` |
+| `regex_test` | `pattern, flags?, text, limit?` |
+| `diff_text` | `a, b, context?` |
+| `csv_json` | CSV↔JSON 互转。 |
+| `slugify` | `text, separator?, lower?` |
+| `password_gen` | `length?, upper?, lower?, digits?, symbols?, excludeAmbiguous?, count?` |
+| `id_validator` | 校验身份证 / 邮箱 / 手机号 / IPv4 / UUID。 |
+| `timestamp_convert` | `value, unit?, offsetHours?` |
+| `json_minify` | `json` |
+| `token_count` | 用 DeepSeek 分词器精确统计 token（离线，不产生费用）。 |
+| `qr_text` | 生成二维码 PNG；超过单张容量会自动切多张。 |
+| `stat_calc` | 统计：均值 / 中位数 / 方差 / 分位数 / 异常值。 |
+| `hex_view` | `mode, text, bytes_per_line?` |
+| `color_convert` | 颜色格式互转与 WCAG 对比度。 |
+| `text_kit` | 批量文本处理：去重 / 排序 / 清理 / 包装 / 拆分 / 命名风格。 |
+| `aes_crypto` | AES 加解密（CBC/GCM/ECB），key 需 16/24/32 字节。 |
+| `list_pt` | 列出插件工具（第三方插件的方法）与参数定义。调用前先查签名，再用 call_pt 执行。 |
+| `call_pt` | 调用插件工具。name 用 list_pt 返回的完整名（ns__方法名）。 |
+| `cpl` | 插件加载器本体：运行状态、hook 点与订阅者、插件日志、插件 API 目录。 |
+| `tool_doc` | 查某个工具的完整说明与参数。name 为工具名；不知道名字时用 q 搜。 |
+| `sub_agent` | 把独立任务交给子智能体，拿回结论。target=cloud 用官方 API；local 用本机模型。 |
+| `eval` | 【危险】在浏览器标签页执行 JS（支持顶层 await），能读本页 localStorage 与登录态。 |
+| `cmd` | 【危险】执行本机 shell 命令（Windows: cmd.exe / 其他: sh -c）。 |

@@ -24,6 +24,7 @@ module.exports = function registerBuiltinTools(api, host) {
     upstream: ctx.upstream,
     dataDir: ctx.dataDir || '',
     log: logFn,
+    cpl: ctx.cpl || null,     // list_pt / call_pt / cpl 要访问注册表
   });
 
   // 常驻/动态的排序：稳定的只读工具排前面（与 api.js buildPayload 的分层配合）

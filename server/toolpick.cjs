@@ -209,7 +209,7 @@ function pickTools(defs, query, {
   late = [],            // 后加载工具名（find_tool 找到的）：一律排最后
   usedNames = [],       // 本对话已调用过的工具名
   sticky = [],          // 上一轮已下发的工具名（保持顺序）
-  maxTools = 24,        // sticky 上限，避免越滚越多把 token 吃光
+  maxTools = 24,        // 仅告警阈值，不裁剪（动态工具一律保留，见下方注释）
   enabled = true,       // localTools 总开关
   cmdEnabled = false,
   evalEnabled = false,
@@ -253,25 +253,18 @@ function pickTools(defs, query, {
   // 2.4 find_tool 找出来的：一定排最后（每轮可能完全不同，放前面会把整段前缀打散）
   for (const n of late) pushDyn(n);
 
-  // 超上限时淘汰，但**不能动上一轮已下发 / 本对话用过的**：
-  // 它们一旦被踢，下一轮又会因为顺序变化重新插回来，tools 来回抖，缓存全废。
-  // 淘汰顺序：本轮只看了一眼的检索结果 → 用得最久的普通动态工具；sticky 视为不可动。
-  const keepSticky = new Set(sticky);
-  const keepUsed = new Set(usedNames);
-  const dropAt = (pred) => {
-    for (let i = dynamic.length - 1; i >= 0; i--) {
-      if (pred(dynamic[i])) { dynamic.splice(i, 1); return true; }
-    }
-    return false;
-  };
-  while (order.length + dynamic.length > maxTools && dynamic.length) {
-    if (dropAt((n) => !keepSticky.has(n) && !keepUsed.has(n))) continue;
-    if (dropAt((n) => !keepSticky.has(n))) continue;
-    // 硬上限：上一轮下发过的也必须让位，从顺序最早（最久未用）的那个开始删
-    const victim = dynamic.find((n) => keepSticky.has(n));
-    if (!victim) break;
-    dynamic.splice(dynamic.indexOf(victim), 1);
-    keepSticky.delete(victim);
+  // 动态工具**一律不自动卸载**：模型用过的工具必须一直在列表里，
+  // 否则它会找不到刚用过的工具、重新检索，行为上更差。
+  //
+  // 关于缓存（实测 .build/probe-cache-tools.cjs，2026-12-06）：
+  // tools 序列化后整体排在 messages **之前**，所以「在数组末尾追加一个工具」
+  // 并不是「在 prompt 末尾追加」—— 正文会整体后移，那一千多 token 会全部 miss，
+  // 只命中 system + 旧 tools 的那一小截（1080 正文 + 追加 1 工具 = hit 128）。
+  // 重排更糟，连那一小截都不命中（hit 0）。
+  // 因此「卸载 vs 不卸载」不影响正文命中；真正决定成本的是**集合变化的次数**。
+  // maxTools 现在只作告警阈值（超了打日志），不再裁剪。
+  if (process.env.TOOLPICK_DEBUG && order.length + dynamic.length > maxTools) {
+    console.warn(`[toolpick] 工具数 ${order.length + dynamic.length} 超过告警阈值 ${maxTools}`);
   }
 
   const names = [...order, ...dynamic];

@@ -234,7 +234,14 @@ function toolDoc() {
   ];
   for (const d of definitions) {
     const f = d.function || {};
-    lines.push(`| \`${f.name}\` | ${String(f.description || '').replace(/\n/g, ' ')} |`);
+    const desc = String(f.description || '').replace(/\n/g, ' ').trim();
+    // v1.19.1 起多数工具不再写 description（名字自解释，省前缀 token）。
+    // 文档里补参数签名，至少让人知道怎么调。
+    const props = f.parameters?.properties || {};
+    const req = f.parameters?.required || [];
+    const sig = Object.keys(props).map((k) => (req.includes(k) ? k : k + '?')).join(', ');
+    const cell = desc || (sig ? `\`${sig}\`` : '无参数');
+    lines.push(`| \`${f.name}\` | ${cell} |`);
   }
   lines.push('');
   return lines.join('\n');

@@ -117,52 +117,6 @@ module.exports = (ctx) => {
       };
     },
 
-    async find_tool(args = {}) {
-      const action = String(args.action || '').trim().toLowerCase();
-      const query = String(args.query || '').trim();
-
-      // 子指令 list：直接给全部工具目录（名字 + 一句话说明），不做检索
-      const LIST_RE = /^(list|all|全部|全部工具|所有工具|列出|列出全部|目录)$/i;
-      const isList = action === 'list' || args.list === true || (!action && LIST_RE.test(query));
-      if (isList) {
-        // cmd 未开启时不出现在目录里，避免模型对着一个被服务端拒绝的工具空转
-        const raw = store.rawSettings && store.rawSettings();
-        const cmdOn = raw?.cmdEnabled === true;
-        const all = definitions.filter((d) => d.function.name !== 'find_tool' && (cmdOn || !d.meta?.cmd));
-        const names = all.map((d) => d.function.name);
-        const lines = all.map((d) => {
-          const f = d.function;
-          let brief = String(f.description || '').split(/[。；\n]/)[0].trim();
-          if (brief.length > 60) brief = brief.slice(0, 58) + '…';
-          return `- ${f.name} — ${brief}`;
-        });
-        return {
-          ok: true,
-          text: `可用工具共 ${all.length} 个${cmdOn ? '' : '（cmd 未开启，未列出）'}：\n\n${lines.join('\n')}\n\n这只是目录，已全部加入下一轮可用。需要某个工具的完整参数定义，用 find_tool(query="工具名或任务描述") 检索。`,
-          data: { action: 'list', names, count: all.length, listed: true },
-        };
-      }
-
-      if (!query) return { ok: false, text: '缺少 query 参数。想列出全部工具请传 action="list"。' };
-      const topK = Math.min(10, Math.max(1, Number(args.top_k) || 5));
-      const hits = searchToolDefs(definitions, query, topK);
-      if (!hits.length) {
-        return { ok: false, text: `没有找到与「${query}」相关的工具。可用工具共 ${definitions.length} 个：可以换更短的关键词重试，或调用 find_tool({action:"list"}) 看完整目录。` };
-      }
-      const names = hits.map((h) => h.name);
-      const lines = hits.map((h) => {
-        const f = h.def.function;
-        const params = Object.entries(f.parameters?.properties || {})
-          .map(([k, v]) => `${k}${v?.description ? '（' + v.description + '）' : ''}`).join('、');
-        return `### ${h.name}（相关度 ${h.score}）\n${f.description}\n参数：${params || '无'}`;
-      });
-      return {
-        ok: true,
-        text: `找到 ${hits.length} 个相关工具（名字：${names.join(', ')}）：\n\n${lines.join('\n\n')}\n\n这些工具已在下一轮自动可用，直接按参数调用即可。`,
-        data: { names, tools: hits.map((h) => h.def.function) },
-      };
-    },
-
     async sub_agent(args = {}) {
       const target = args.target === 'local' ? 'local' : 'cloud';
       const cfg = subAgentConfig(store.rawSettings ? store.rawSettings().subAgent : null);
