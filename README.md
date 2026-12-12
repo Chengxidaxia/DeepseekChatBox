@@ -770,7 +770,7 @@ deepseek-chatbox/
 ├─ package.json
 ├─ Dockerfile / docker-compose.yml / .dockerignore  Linux 与容器部署，见 §3.3 / §3.4
 ├─ config.json             服务端配置（端口 / 数据目录 / 日志 / 功能开关与上限）
-├─ .github/workflows/nightly.yml  每夜构建（artifact + nightly prerelease），见 §3.5
+├─ .github/workflows/nightly.yml  每夜构建（artifact + 独立 nightly-<版本> prerelease），见 §3.5
 ├─ scripts/check.mjs       一键自检（语法 / 元数据 / 起服务实测 / 仓库状态），见 §3.2
 ├─ scripts/gen-docs.mjs    生成 CPL 文档（docs/ 与 GitHub Wiki 同源）
 ├─ 启动.bat                纯 ASCII + CRLF（chcp 65001 让程序中文日志正常显示），双击即用（源码版）
@@ -922,11 +922,13 @@ DEEPSEEK_API_KEY=sk-... docker compose up -d
 
 - 先跑 `node scripts/check.mjs --fast`，语法/元数据不过就不出包。
 - 产出 `DeepSeekChatBox-portable.zip`（exe + 说明）与 `DeepSeekChatBox-green.zip`（源码 + 当前 `node.exe`）。
-- 同时挂到该次 run 的 artifact（保留 90 天）与覆盖式 `nightly` prerelease（固定下载链接）。
+- 同时挂到该次 run 的 artifact（保留 90 天）与一个独立的 `nightly-<版本>` prerelease
+  （如 `nightly-1.19.1.131`）。**每次构建新建一个 release**，旧版留在列表里，互不覆盖；
+  同一 commit 强制重跑时 tag 追加 `-r<构建号>` 以示区分。
 - **版本号独立**：`<最后一个正式版>.<总提交次数>`（如 `1.17.5.1234`），不写进 package.json，只用于标题、notes 与 artifact 名。
-- **同一个 commit 只构建一次**：上次构建的 sha 记在 `nightly-meta.json` 里，源码没变就直接跳过；
-  手动 `workflow_dispatch` 勾 `force` 可强制重跑。
-- `nightly` 永远标记 prerelease，不占 latest；正式版仍由 `release.py` 打版本 tag。
+- **同一个 commit 只构建一次**：上次构建的 sha 记在 `nightly-meta.json` 里（挂在最近一个
+  `nightly-*` prerelease 上），源码没变就直接跳过；手动 `workflow_dispatch` 勾 `force` 可强制重跑。
+- `nightly-*` 永远标记 prerelease，不占 latest；正式版仍由 `release.py` 打版本 tag。
 
 ---
 
