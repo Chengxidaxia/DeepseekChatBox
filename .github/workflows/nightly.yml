@@ -5,8 +5,9 @@ name: Nightly
 # 只用于测试，不要当正式版。正式版仍由 release.py 打 tag 发布。
 #
 # 版本号独立于 package.json：<最后一个正式版>.<总提交次数>，例如 1.17.5.1234。
-# 同一个 commit 只构建一次：上次构建的 sha 记在 nightly-meta.json 里（挂在最近一个
-# nightly-* prerelease 上），源码没变就直接跳过（手动触发可勾 force 强制重跑）。
+# 只有出现新提交才发 prerelease：上次构建的 sha 记在 nightly-meta.json 里（挂在最近一个
+# nightly-* prerelease 上）。源码没变就直接跳过；手动勾 force 只重跑构建、只上传
+# artifact，不发 release。
 
 on:
   schedule:
@@ -73,9 +74,16 @@ jobs:
           if (-not $force -and $prev -and $prev -eq $env:GITHUB_SHA) {
             Write-Host "源码未变 ($prev)，本次跳过构建"
             "skip=true" >> $env:GITHUB_OUTPUT
-          } else {
-            Write-Host "上次 $prev -> 本次 $env:GITHUB_SHA，需要构建"
+            "publish=false" >> $env:GITHUB_OUTPUT
+          } elseif ($prev -and $prev -eq $env:GITHUB_SHA) {
+            # force 强制重跑同一个提交：只重新构建并上传 artifact，不发 prerelease
+            Write-Host "源码未变 ($prev)，force 重跑：只构建，不发布"
             "skip=false" >> $env:GITHUB_OUTPUT
+            "publish=false" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "上次 $prev -> 本次 $env:GITHUB_SHA，有新提交，构建并发布"
+            "skip=false" >> $env:GITHUB_OUTPUT
+            "publish=true" >> $env:GITHUB_OUTPUT
           }
           # 还没有任何 nightly release 时上面几条 gh 命令会返回非 0，那是正常分支，别当步骤失败
           exit 0
@@ -135,7 +143,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish nightly prerelease
-        if: steps.changed.outputs.skip != 'true'
+        if: steps.changed.outputs.skip != 'true' && steps.changed.outputs.publish == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -169,6 +177,14 @@ jobs:
             MindwaveChatBox-Windows-x64-portable.zip MindwaveChatBox-Windows-x64-green.zip nightly-meta.json
           Write-Host "已发布 prerelease：$tag"
 
-      - name: Skipped summary
-        if: steps.changed.outputs.skip == 'true'
-        run: echo "源码未变，本次不构建（要强制重跑就用 workflow_dispatch 勾 force）"
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          if ("${{ steps.changed.outputs.skip }}" -eq "true") {
+            Write-Host "源码未变：本次不构建、不发布（要重跑构建就用 workflow_dispatch 勾 force）"
+          } elseif ("${{ steps.changed.outputs.publish }}" -ne "true") {
+            Write-Host "源码未变（force 重跑）：只上传 artifact，没有发 prerelease"
+          } else {
+            Write-Host "有新提交：已构建并发布新的 nightly prerelease"
+          }

@@ -923,11 +923,11 @@ DEEPSEEK_API_KEY=sk-... docker compose up -d
 - 先跑 `node scripts/check.mjs --fast`，语法/元数据不过就不出包。
 - 产出 `DeepSeekChatBox-portable.zip`（exe + 说明）与 `DeepSeekChatBox-green.zip`（源码 + 当前 `node.exe`）。
 - 同时挂到该次 run 的 artifact（保留 90 天）与一个独立的 `nightly-<版本>` prerelease
-  （如 `nightly-1.19.1.131`）。**每次构建新建一个 release**，旧版留在列表里，互不覆盖；
-  同一 commit 强制重跑时 tag 追加 `-r<构建号>` 以示区分。
+  （如 `nightly-1.19.1.131`）。**只有出现新提交才发 prerelease**，旧版留在列表里，互不覆盖。
 - **版本号独立**：`<最后一个正式版>.<总提交次数>`（如 `1.17.5.1234`），不写进 package.json，只用于标题、notes 与 artifact 名。
-- **同一个 commit 只构建一次**：上次构建的 sha 记在 `nightly-meta.json` 里（挂在最近一个
-  `nightly-*` prerelease 上），源码没变就直接跳过；手动 `workflow_dispatch` 勾 `force` 可强制重跑。
+- **同一个 commit 只发布一次**：上次构建的 sha 记在 `nightly-meta.json` 里（挂在最近一个
+  `nightly-*` prerelease 上），源码没变就直接跳过，不构建也不发 release；
+  手动 `workflow_dispatch` 勾 `force` 可重跑构建（只上传 artifact，仍不发 release）。
 - `nightly-*` 永远标记 prerelease，不占 latest；正式版仍由 `release.py` 打版本 tag。
 
 ---
