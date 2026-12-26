@@ -3062,14 +3062,22 @@ body.settings-standalone #app { display: none !important; }
   background: transparent; border: 1px dashed var(--bg-hover); border-radius: 999px;
 }
 .ctxedit-insert:hover { color: var(--brand-primary); border-color: var(--brand-primary); }
-/* 分页入口：长会话默认只渲染尾部 100 条，点这里往前展开 */
-.ctxedit-more {
-  margin: 0 auto 10px; padding: 6px 14px;
-  font-size: 12px; color: var(--label-secondary);
-  background: var(--bg-layer-2); border: 1px solid var(--bg-hover); border-radius: 999px;
-  cursor: pointer;
+/* 分页条：上一页 / 页码 / 下一页 + 跳页下拉（列表顶部与底部各一条） */
+.ctxedit-pager {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin: 10px 0; flex-wrap: wrap;
 }
-.ctxedit-more:hover { color: var(--brand-primary); border-color: var(--brand-primary); }
+.ctxedit-pginfo { font-size: 12px; color: var(--label-tertiary); }
+.ctxedit-pgbtn {
+  padding: 4px 12px; font-size: 12px; color: var(--label-secondary);
+  background: var(--bg-layer-2); border: 1px solid var(--bg-hover); border-radius: 999px; cursor: pointer;
+}
+.ctxedit-pgbtn:hover:not(:disabled) { color: var(--brand-primary); border-color: var(--brand-primary); }
+.ctxedit-pgbtn:disabled { opacity: .45; cursor: default; }
+.ctxedit-pgsel {
+  font-size: 12px; padding: 3px 6px; border-radius: 6px;
+  border: 1px solid var(--bg-hover); background: var(--bg-base); color: var(--label-secondary);
+}
 
 /* ---------------- 长会话分段渲染（v1.18.3） ---------------- */
 .load-earlier {

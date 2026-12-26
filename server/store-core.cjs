@@ -395,8 +395,10 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
     },
 
     /**
-     * 用编辑后的上下文整体替换消息树（上下文编辑器用）。
-     * list = [{ id?, role, content }]，顺序即最终顺序；重建线性分支链。
+     * 用编辑后的上下文替换**当前选中分支链**（上下文编辑器用）。
+     * list = [{ id?, role, content, createdAt? }]，顺序即新链顺序。
+     * 分支安全：只重建当前选中链，不选中/被放弃的其它分支原样保留；
+     *   原链上被删节点的未选中子树向上提升，挂到最近的存活祖先（找不到则作新根）。
      * 只保留 role/content/createdAt，工具调用等派生字段丢弃（避免链与 tool_calls 对不上）。
      */
     replaceContext(convId, list, opts = {}) {
@@ -405,23 +407,94 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
       if (!Array.isArray(list)) return { ok: false, error: 'messages 必须是数组' };
       if (list.length > 4000) return { ok: false, error: '消息太多（上限 4000 条）' };
       const roles = new Set(['user', 'assistant', 'system']);
-      const keep = new Set((c.messages || []).map((m) => m.id));
-      const out = [];
+
+      const all = Array.isArray(c.messages) ? c.messages : [];
+      const byId = new Map(all.map((m) => [m.id, m]));
+      const allIds = new Set(all.map((m) => m.id));
+      // 当前选中链（与前端 visibleMessages / chat-run 同口径）
+      const oldChain = [];
+      if (all.length) {
+        if (c.rootMessageId === undefined || !byId.has(c.rootMessageId)) {
+          // 旧线性会话 / 树损坏：整份按顺序视作一条链
+          oldChain.push(...all);
+        } else {
+          const seen = new Set();
+          let id = c.rootMessageId;
+          while (id && !seen.has(id)) {
+            seen.add(id);
+            const m = byId.get(id);
+            if (!m) break;
+            oldChain.push(m);
+            id = m.selectedChildId ?? null;
+          }
+          if (!oldChain.length) oldChain.push(...all);
+        }
+      }
+      const oldChainIds = new Set(oldChain.map((m) => m.id));
+      const outside = all.filter((m) => !oldChainIds.has(m.id));   // 未选中的其它分支
+      const outsideIds = new Set(outside.map((m) => m.id));
+      const oldPos = new Map(oldChain.map((m, i) => [m.id, i]));
+
+      // 1) 规范化输入，生成新链节点（只复用旧链上的 id；别的分支的 id 不挪用，避免重复节点）
+      const used = new Set();
+      const newChain = [];
       for (const raw of list) {
         const role = String(raw && raw.role || '');
         if (!roles.has(role)) return { ok: false, error: `未知角色：${role}` };
         const content = String(raw && raw.content || '');
         if (content.length > 200000) return { ok: false, error: '单条内容超过 200000 字符' };
-        const id = raw && raw.id && keep.has(String(raw.id)) ? String(raw.id) : 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        out.push({ id, role, content, createdAt: Number(raw && raw.createdAt) || Date.now() });
+        const want = raw && raw.id ? String(raw.id) : '';
+        let id;
+        if (want && oldChainIds.has(want) && !used.has(want)) id = want;
+        else {
+          do { id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+          while (allIds.has(id) || used.has(id));
+        }
+        used.add(id);
+        newChain.push({ id, role, content, createdAt: Number(raw && raw.createdAt) || Date.now() });
       }
-      // 线性重建：parentId 指向前一条，selectedChildId 指向后一条
-      for (let i = 0; i < out.length; i++) {
-        out[i].parentId = i === 0 ? null : out[i - 1].id;
-        out[i].selectedChildId = i === out.length - 1 ? null : out[i + 1].id;
+      const newIds = new Set(newChain.map((n) => n.id));
+
+      // 原链上被删节点：它的未选中子分支向上提升到最近一个仍在新链里的祖先（没有则作新根）
+      const liftTo = (deletedId) => {
+        const i0 = oldPos.get(deletedId);
+        if (i0 === undefined) return null;
+        for (let i = i0 - 1; i >= 0; i--) if (newIds.has(oldChain[i].id)) return oldChain[i].id;
+        return null;
+      };
+      for (const m of outside) {
+        let pid = m.parentId ?? null;
+        if (pid && !newIds.has(pid) && !outsideIds.has(pid)) pid = oldChainIds.has(pid) ? liftTo(pid) : null;
+        m.parentId = pid;
+        const cid = m.selectedChildId ?? null;
+        if (cid && !outsideIds.has(cid) && !newIds.has(cid)) m.selectedChildId = null;
       }
-      c.messages = out;
-      c.rootMessageId = out.length ? out[0].id : null;
+
+      // 2) 组装消息数组：未选中分支原样保留 + 新链节点（旧链保留的按新内容重建，新 id 节点追加）
+      const keptNodes = new Map();
+      for (const n of newChain) {
+        if (oldChainIds.has(n.id)) keptNodes.set(n.id, { ...n, parentId: null, selectedChildId: null });
+      }
+      const nextMsgs = [];
+      for (const m of all) {
+        if (oldChainIds.has(m.id)) {
+          const n = keptNodes.get(m.id);
+          if (n) nextMsgs.push(n);              // 被删掉的旧链节点不进新树
+        } else nextMsgs.push(m);
+      }
+      for (const n of newChain) {
+        if (!oldChainIds.has(n.id)) nextMsgs.push({ ...n, parentId: null, selectedChildId: null });
+      }
+      const nextById = new Map(nextMsgs.map((m) => [m.id, m]));
+      for (let i = 0; i < newChain.length; i++) {
+        const n = nextById.get(newChain[i].id);
+        n.parentId = i === 0 ? null : newChain[i - 1].id;
+        n.selectedChildId = i === newChain.length - 1 ? null : newChain[i + 1].id;
+      }
+      c.messages = nextMsgs;
+      c.rootMessageId = newChain.length
+        ? newChain[0].id
+        : (nextMsgs.find((m) => (m.parentId ?? null) === null)?.id ?? null);
 
       /* 系统提示词：不是 messages 里的一条，而是会话自己的设置。
        * 编辑器把它当成「上下文第一段」一起改，所以这里一并落盘：
@@ -445,7 +518,10 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
 
       c.updatedAt = Date.now();
       saveConversations();
-      return { ok: true, count: out.length, rootMessageId: c.rootMessageId, messages: out };
+      return {
+        ok: true, count: newChain.length, rootMessageId: c.rootMessageId,
+        messages: newChain.map((n) => nextById.get(n.id)), keptBranches: outside.length,
+      };
     },
 
     /* ------------------ 增量写入（服务端对话 run 专用） ------------------ */
@@ -537,13 +613,17 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
           if (!m.content && !m.error) m.error = '服务中断，回答已中止';
           for (const tc of m.toolCalls || []) {
             if (!tc?.id || toolIds.has(tc.id)) continue;
-            const tail = msgs[msgs.length - 1];
-            msgs.push({
+            const node = {
               id: 't_' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
               role: 'tool', tool_call_id: tc.id, name: tc.function?.name || '',
               content: '已中止', toolOk: false, toolMs: 0, createdAt: Date.now(),
-              parentId: tail?.id ?? null,
-            });
+              parentId: m.id,
+              selectedChildId: null,
+            };
+            // 挂在对应回答下面；只有它还没有选中子节点时才接管 selectedChildId，
+            // 不能像以前那样塞到数组末尾、接到无关分支的尾巴上（会串链）
+            if (!m.selectedChildId) m.selectedChildId = node.id;
+            msgs.push(node);
             toolIds.add(tc.id);
           }
           fixed++;

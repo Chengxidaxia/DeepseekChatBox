@@ -2,6 +2,30 @@
  * 通过 createToolset 注入的 ctx 拿到 store / call / 日志等运行时依赖。 */
 'use strict';
 
+/**
+ * 当前选中的分支链（等价前端 visibleMessages）。
+ * 分支会话的 conv.messages 里躺着**所有**分支（重新生成/编辑前的旧版本都在）；
+ * 压缩上下文只能处理当前选中的这一条，否则会把被放弃的旧回答压进摘要、token 也按全量算。
+ * 旧线性会话（无 rootMessageId）整份就是一条链；树损坏走不到任何节点时退回全量，不丢上下文。
+ */
+function visibleChain(conv) {
+  const msgs = Array.isArray(conv?.messages) ? conv.messages : [];
+  if (!msgs.length) return [];
+  if (conv.rootMessageId === undefined) return msgs;
+  const byId = new Map(msgs.map((m) => [m.id, m]));
+  const out = [];
+  const seen = new Set();
+  let id = conv.rootMessageId;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const m = byId.get(id);
+    if (!m) break;
+    out.push(m);
+    id = m.selectedChildId ?? null;
+  }
+  return out.length ? out : msgs;
+}
+
 
 module.exports = (ctx) => {
   const { store, upstreamJson, fmtMoney } = ctx;
@@ -185,7 +209,7 @@ module.exports = (ctx) => {
         if (!conv) {
           return { ok: false, text: '缺少会话上下文：直接在对话中调用本工具即可（前端会自动带上当前会话），或显式传 messages 参数。' };
         }
-        messages = JSON.parse(JSON.stringify(conv.messages || []));
+        messages = JSON.parse(JSON.stringify(visibleChain(conv)));
       }
 
       // tokenize 返回 {count, model, vocabSize}，这里统一取数字

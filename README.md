@@ -136,7 +136,7 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 | 多轮上下文 | 无状态 API，客户端拼接完整历史 |
 | 会话标题 | 首次请求带 `title: {enabled: true}`，读 `delta.title`；失败用首条消息兜底 |
 | 继续生成 | `base_url/ beta` + 最后一条 assistant 加 `prefix: true` |
-| 上下文编辑器（v1.18.1） | 会话「…」菜单 → 编辑上下文，地址即 `/a/edit/s/<uuid>`（把对话链接里的 `chat` 换成 `edit`）。编辑期间上下文静止：可删除消息、任意位置插入任意角色（user / assistant / system，不要求成对）、直接改内容，保存后按新顺序重建分支链并回到对话 |
+| 上下文编辑器（v1.18.1） | 会话「…」菜单 → 编辑上下文，地址即 `/a/edit/s/<uuid>`（把对话链接里的 `chat` 换成 `edit`）。编辑期间上下文静止：只展示**当前选中分支链**，按页渲染（每页 100 条，上一页 / 下一页 / 跳页，默认落在最后一页）；可删除消息、任意位置插入任意角色（user / assistant / system，不要求成对）、直接改内容，保存后只重建当前链、回到对话，其它未选中的分支原样保留 |
 | 重新生成 / 编辑重发 | **不截断**：在同一父节点下挂新分支，旧回答保留；消息下方 `‹ 1 / 2 ›` 可来回切换（移植官方 `branches.ts` 的 `parentId` + `selectedChildId` 树） |
 | 用量与费用 | `usage`（prompt/completion/cache hit/reasoning/tool）逐条展示，按设置里的**峰谷单价**估算并标注「高峰价/空闲价」；**单价档位在收到 usage 的那一刻按消息发送时间定档并落盘**（`message.cost`），之后跨时段、改价都不回溯，历史费用不会漂 |
 
@@ -233,7 +233,7 @@ DeepSeekChatBox.exe 同级 data/    # 便携版：跟着 exe 走
 | `eval` | **【默认关闭】浏览器端 JS 执行** | 支持 `await` 与 `console` 回显；服务端拦直接调用，只在浏览器主线程执行 |
 | `sub_agent` | 子智能体（cloud / local） | local 可接 Ollama 原生接口或任意 OpenAI 兼容 `/chat/completions`；支持工具调用、图片输入与思考强度 |
 | `peak_status` | 当前 DeepSeek 峰谷时段 | 北京时间、当前峰/谷、计价规则、下次切换时间（不含法定节假日/调休） |
-| `compress_history` | 压缩对话上下文 | 把较早消息交给子模型摘要，保留最近 N 条原文，返回新序列与节省的 token；不自动改写历史 |
+| `compress_history` | 压缩对话上下文 | 把较早消息交给子模型摘要，保留最近 N 条原文，返回新序列与节省的 token；只读当前选中分支（不含被放弃的旧分支），不自动改写历史 |
 | `cmd` | **【危险】本机 cmd 执行命令** | 退出码 + stdout/stderr；默认关闭，见下 |
 | `list_pt` | **插件工具清单** | 列出第三方插件注册的工具名与完整参数定义（含签名） |
 | `call_pt` | **调用插件工具** | 按 `ns__方法名` 调用，`args` 与 `list_pt` 返回的 schema 一致 |

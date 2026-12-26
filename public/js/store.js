@@ -517,11 +517,64 @@ export function clearAllConversations() {
   // 分组也保留：清空记录不等于删掉用户建好的分类
 }
 
+/** 角色白名单：上下文编辑器能插入 system，导入不能把它悄悄改成 user */
+const IMPORT_ROLES = new Set(['user', 'assistant', 'system', 'tool']);
+
+/**
+ * 导入后的分支树修复。
+ *   legacy = 原会话没有 rootMessageId（旧备份 / 官方包 / 外部工具导出的扁平消息）：
+ *            才按数组顺序补成一条单链；
+ *   有 rootMessageId（我们自己的导出包，含全部版本与分支）：
+ *     - 缺失的 parentId / selectedChildId 只代表「根 / 没有选中子节点」，
+ *       **绝不能**按数组下一条猜 —— 链尾的 selectedChildId 在 JSON 里会被省掉，
+ *       猜成下一条就把别的分支接进来，visibleMessages 会串分支甚至打转；
+ *     - parentId 指向不存在的消息 → 视作根；
+ *     - selectedChildId 指向不存在 / 不是自己子节点的消息 → 清空为 null；
+ *     - rootMessageId 无效 → 取第一条真正的根；
+ *     - 重复 id 只保留第一条（后续引用按 id 解析，必须先保证 id 唯一）。
+ */
+function repairBranchTree(conv, legacy) {
+  const seen = new Set();
+  let msgs = (conv.messages || []).filter((m) => {
+    if (!m.id || seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
+  conv.messages = msgs;
+  if (legacy) conv.rootMessageId = msgs[0]?.id ?? null;
+
+  if (legacy) {
+    msgs.forEach((m, i) => {
+      if (m.parentId === undefined) m.parentId = msgs[i - 1]?.id ?? null;
+      if (m.selectedChildId === undefined) m.selectedChildId = msgs[i + 1]?.id ?? null;
+    });
+  }
+  for (const m of msgs) {
+    if (m.parentId === undefined) m.parentId = null;
+    if (m.selectedChildId === undefined) m.selectedChildId = null;
+  }
+
+  const byId = new Map(msgs.map((m) => [m.id, m]));
+  for (const m of msgs) {
+    if (m.parentId !== null && (m.parentId === m.id || !byId.has(m.parentId))) m.parentId = null;
+  }
+  for (const m of msgs) {
+    if (m.selectedChildId === null) continue;
+    const child = byId.get(m.selectedChildId);
+    if (!child || child.parentId !== m.id || child.id === m.id) m.selectedChildId = null;
+  }
+  if (!conv.rootMessageId || !byId.has(conv.rootMessageId)) {
+    const roots = msgs.filter((m) => m.parentId === null);
+    conv.rootMessageId = (roots[0] || msgs[0])?.id ?? null;
+  }
+}
+
 /** 导入：本地合并/替换后整体覆盖到服务端 */
 export async function importConversations(list, mode = 'merge') {
   const incoming = (Array.isArray(list) ? list : []).filter((c) => c && Array.isArray(c.messages)).map((c) => {
     // 原样保留会话字段（rootMessageId / titleFinal 等），只对必需项做兜底 ——
     // 用白名单重建会把分支树、重新生成的版本、工具消息整片丢掉。
+    const legacyTree = c.rootMessageId === undefined;
     const conv = {
       ...c,
       id: c.id || 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -537,8 +590,8 @@ export async function importConversations(list, mode = 'merge') {
     conv.messages = (c.messages || []).map((m) => {
       const out = { ...m };
       out.id = m.id || 'm_' + Math.random().toString(36).slice(2, 8);
-      // tool 消息必须保住：工具卡片、参数、结果都靠它还原
-      out.role = m.role === 'assistant' ? 'assistant' : (m.role === 'tool' ? 'tool' : 'user');
+      // tool 消息必须保住：工具卡片、参数、结果都靠它还原；system 也原样保留
+      out.role = IMPORT_ROLES.has(m.role) ? m.role : 'user';
       out.content = typeof m.content === 'string' ? m.content : '';
       out.createdAt = m.createdAt || Date.now();
       out.attachments = Array.isArray(m.attachments) ? m.attachments : [];
@@ -553,15 +606,7 @@ export async function importConversations(list, mode = 'merge') {
       }
       return out;
     });
-    // 分支树：官方包/旧备份没有 parentId，按顺序补一条链。
-    // 注意 normalizeConv 只要看到 rootMessageId 就直接 return，不补指针，所以这里必须补全。
-    conv.messages.forEach((m, i) => {
-      if (m.parentId === undefined) m.parentId = conv.messages[i - 1]?.id ?? null;
-      if (m.selectedChildId === undefined) m.selectedChildId = conv.messages[i + 1]?.id ?? null;
-    });
-    if (!conv.rootMessageId || !conv.messages.some((m) => m.id === conv.rootMessageId)) {
-      conv.rootMessageId = conv.messages[0]?.id ?? null;
-    }
+    repairBranchTree(conv, legacyTree);
     return conv;
   });
   if (mode === 'replace') convs = incoming;
@@ -584,16 +629,26 @@ export async function exportAllData({ withAttachments = false, onProgress } = {}
   const snap = await req('/api/store');
   const raw = Array.isArray(snap.conversations) ? snap.conversations : [];
   // 附件里的 previewUrl 是本标签页的 blob: 地址，导出后必然失效，顺手剔掉省体积
-  const conversations = raw.map((c) => ({
-    ...c,
-    messages: (c.messages || []).map((m) => ({
+  const conversations = raw.map((c) => {
+    // 分支字段显式落盘：undefined 在 JSON 里会被整个省掉，导入端分不清
+    // 「没有选中子节点」和「字段缺失」，旧会话（无 rootMessageId）补一条单链
+    const legacy = c.rootMessageId === undefined;
+    const src = c.messages || [];
+    const messages = src.map((m, i) => ({
       ...m,
+      parentId: m.parentId === undefined ? (legacy ? (src[i - 1]?.id ?? null) : null) : (m.parentId ?? null),
+      selectedChildId: m.selectedChildId === undefined ? (legacy ? (src[i + 1]?.id ?? null) : null) : (m.selectedChildId ?? null),
       attachments: (m.attachments || []).map((a) => {
         const { previewUrl, ...rest } = a;
         return { ...rest, ready: true };
       }),
-    })),
-  }));
+    }));
+    return {
+      ...c,
+      rootMessageId: legacy ? (src[0]?.id ?? null) : c.rootMessageId,
+      messages,
+    };
+  });
   const out = {
     app: 'deepseek-chatbox',
     version: 3,

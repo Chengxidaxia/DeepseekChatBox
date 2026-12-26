@@ -45,7 +45,7 @@ module.exports = [
     type: 'function',
     function: {
       name: 'compress_history',
-      description: '压缩较早上下文：摘要成一段，返回新消息序列与节省的 token。',
+      description: '压缩较早上下文：只压当前选中分支，摘要成一段，返回新消息序列与节省的 token。',
       parameters: {
         type: 'object',
         properties: {

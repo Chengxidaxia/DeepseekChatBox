@@ -223,9 +223,12 @@ function createChatRuns({
         .filter(Boolean);
       if (sentToolNames.length) sticky.set(conv.id, { names: sentToolNames, at: nowMs() });
 
-      // 占位 assistant（continue 模式复用被续写的那条）
-      const assistantId = run.continueTarget || uid('a');
-      if (!run.continueTarget) {
+      // 占位 assistant：continue 仅第 1 轮复用被续写的那条，之后（工具调用后的）轮次都是新节点；
+      // 否则第 2 轮会把这一轮的结果写回同一条 target，覆盖原文还接不上 tool 链
+      const reuseTarget = Boolean(run.continueTarget) && round === 1;
+      const assistantId = reuseTarget ? run.continueTarget : uid('a');
+      const parentIdForRound = run.parentId;
+      if (!reuseTarget) {
         const node = {
           id: assistantId, role: 'assistant', content: '', reasoning: '', annotations: [],
           serverToolCalls: [], model: built.payload.model, createdAt: nowMs(), streaming: true,
@@ -236,8 +239,8 @@ function createChatRuns({
         store.patchMessage(conv.id, assistantId, { streaming: true }, { immediate: true });
       }
       run.assistantId = assistantId;
-      run.baseContent = run.mode === 'continue' ? (run.continuePrefix || '') : '';
-      pushEvent(run, 'round.start', { round, assistantId });
+      run.baseContent = round === 1 && run.mode === 'continue' ? (run.continuePrefix || '') : '';
+      pushEvent(run, 'round.start', { round, assistantId, parentId: parentIdForRound ?? null });
 
       let accText = run.baseContent;
       let accReason = '';
@@ -472,10 +475,12 @@ function createChatRuns({
       target.selectedChildId = undefined;
       continueTarget = target.id;
       continuePrefix = target.content || '';
-      parentId = target.parentId ?? null;
+      // run.parentId 是「后续节点挂哪」：续写复用 target 本身，工具结果/下一轮 assistant 都应挂在 target 下
+      parentId = target.id;
     }
 
-    const wantTitle = mode === 'send' && (conv.messages || []).filter((m) => m.role === 'user').length === 1 && !conv.titleFinal && settings.autoTitle !== false;
+    // 只在「当前选中分支链」上数用户消息：被放弃的分支里有旧提问时，新会话仍该起标题
+    const wantTitle = mode === 'send' && visibleMessages(conv).filter((m) => m.role === 'user').length === 1 && !conv.titleFinal && settings.autoTitle !== false;
     return { parentId, userMessage, continueTarget, continuePrefix, wantTitle, settings };
   }
 
@@ -592,6 +597,7 @@ function createChatRuns({
       delegations: [...run.delegations.entries()].map(([callId, d]) => ({ callId, name: d.name })),
       message: msg ? {
         id: msg.id, role: 'assistant',
+        parentId: msg.parentId ?? null,   // 前端本地没有这条时按真实父节点挂分支
         // 优先用 run 的实时累计（store 是节流写的，落后最多 500ms）
         content: typeof run.accText === 'string' ? run.accText : (msg.content || ''),
         reasoning: typeof run.accReason === 'string' ? run.accReason : (msg.reasoning || ''),

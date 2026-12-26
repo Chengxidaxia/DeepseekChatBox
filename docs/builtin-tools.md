@@ -10,7 +10,7 @@
 | `list_models` | 无参数 |
 | `current_time` | 无参数 |
 | `peak_status` | 峰谷时段与下次切换时间。 |
-| `compress_history` | 压缩较早上下文：摘要成一段，返回新消息序列与节省的 token。 |
+| `compress_history` | 压缩较早上下文：只处理当前选中分支，摘要成一段，返回新消息序列与节省的 token。 |
 | `search_history` | 搜索历史对话。scope=local 当前对话；global 全部（默认）。 |
 | `usage_stats` | 用量统计。scope=local 当前对话；global 全部（默认）。 |
 | `web_search` | `query, count?` |

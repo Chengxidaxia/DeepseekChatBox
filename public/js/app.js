@@ -150,7 +150,8 @@ function applyLang() {
 /* ------------------------------ 侧栏 ------------------------------ */
 function convTitle(c) {
   if (c.title && c.title.trim()) return c.title.trim();
-  const first = (c.messages || []).find((m) => m.role === 'user' && m.content);
+  // 回退标题取「当前选中分支链」的第一条用户消息，别拿被切走的旧分支
+  const first = visibleMessages(c).find((m) => m.role === 'user' && m.content);
   if (first) return toPlainText(first.content).slice(0, 34) || '新对话';
   return '新对话';
 }
@@ -508,7 +509,8 @@ function bulkExportSelected() {
   const lines = [`# ${BRAND_FULL} 对话导出`, '', `> 导出时间：${new Date().toLocaleString()}　共 ${convs.length} 个对话`, ''];
   for (const c of convs) {
     lines.push(`---`, '', `# ${convTitle(c)}`, '');
-    for (const m of c.messages) {
+    // 只导出当前选中的分支链；conv.messages 里还留着被重新生成/编辑取代的旧版本
+    for (const m of visibleMessages(c)) {
       if (m.role === 'user') {
         lines.push('## 你', '', m.content || '', '');
       } else {
@@ -923,6 +925,20 @@ const draftText = new Map();   // convId -> string
 
 /* 工具轮次上限、收尾提示文案都在服务端（chat-run.cjs），前端只负责显示。
 
+/** 沿一条消息自己的子链找工具结果（只走 selectedChildId，不串到别的分支） */
+function toolResultBelow(conv, m, callId) {
+  if (!conv || !m?.selectedChildId) return null;
+  const byId = new Map((conv.messages || []).map((x) => [x.id, x]));
+  const seen = new Set();
+  let cur = byId.get(m.selectedChildId);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    if (cur.role === 'tool' && cur.tool_call_id === callId) return cur;
+    cur = cur.selectedChildId ? byId.get(cur.selectedChildId) : null;
+  }
+  return null;
+}
+
 /** 把一条消息里的本地工具调用整理成可渲染的描述（参数 + 结果 + 耗时） */
 function collectToolCalls(m) {
   const conv = currentConversation();
@@ -930,7 +946,7 @@ function collectToolCalls(m) {
   for (const tc of m.toolCalls || []) {
     const name = tc.function?.name || 'tool';
     const rec = (m.toolResults || []).find((r) => r.id === tc.id)
-      || conv?.messages.find((x) => x.role === 'tool' && x.tool_call_id === tc.id);
+      || toolResultBelow(conv, m, tc.id);
     const meta = TOOL_META[name];
     let sub = '';
     try {
@@ -1370,7 +1386,7 @@ const MEASURE_LS = 'dsbox.measure.v1';
 
 /** 会话指纹：只用来判断「这份精确值还能不能复用」 */
 function measureSig(conv) {
-  const ms = conv && conv.messages ? conv.messages : [];
+  const ms = conv ? visibleMessages(conv) : [];
   const last = ms.length ? ms[ms.length - 1] : null;
   return [ms.length, conv && conv.updatedAt, last ? last.id : ''].join('|');
 }
@@ -1427,7 +1443,8 @@ function pingMeasure(conv) {
  *  有最后一条 usage 时用它做精确锚点（prompt+completion），分段按比例缩放。 */
 function convUsage() {
   const conv = currentConversation();
-  const msgs = conv ? conv.messages : [];
+  // 当前选中分支链：conv.messages 里还有被放弃的旧版本，混进来会算到「上下文」里
+  const msgs = conv ? visibleMessages(conv) : [];
   const e = eff();
   const modelMax = modelInfo(e.model).context_window || 1048576;
   const limit = Number(settings.contextLimit) || 0;
@@ -1441,7 +1458,7 @@ function convUsage() {
 
   // 真实请求构成：和发送走同一套 buildPayload（含 tools 定义、reasoning_content、latest_reminder）。
   // 历史必须用「当前选中的分支链」，不能拿 conv.messages —— 那里还躺着没被选中的旧版本回答。
-  const chain = conv ? visibleMessages(conv) : [];
+  const chain = msgs;
   const lastUserMsg = [...chain].reverse().find((m) => m.role === 'user');
   const usedTools = [];
   const foundTools = [];
@@ -1783,12 +1800,16 @@ function branchSwitcher(conv, m, versions) {
   const v = versions?.get(m.id);
   if (!v || v.ids.length <= 1) return null;
 
+  // 生成中不能切：服务端 run 正按它自己的链继续落盘，本地 selectVersion 会被
+  // replaceConversations 的 activeRuns 保护吃掉（只并元字段），切了也白切
+  const busy = isConvRunning(conv.id);
   const go = (id) => {
     if (!id) return;
     selectVersion(conv, id);
     saveConversations();
     renderChat();
     renderSidebar();
+    updateCtxChip(true);   // 切分支后上下文用量跟着换
   };
   const mk = (iconCls, title, disabled, onClick) => {
     const b = h('button', { class: 'branch-arrow ' + iconCls, type: 'button', title, 'aria-label': title }, [iconEl('i-chevron')]);
@@ -1796,10 +1817,11 @@ function branchSwitcher(conv, m, versions) {
     b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
     return b;
   };
-  return h('div', { class: 'branch-switcher', title: t('messageVersions') }, [
-    mk('prev', t('previousVersion'), v.index <= 0, () => go(v.ids[v.index - 1])),
+  const tip = busy ? '生成中不能切换分支，等这一轮结束' : '';
+  return h('div', { class: 'branch-switcher', title: tip || t('messageVersions') }, [
+    mk('prev', tip || t('previousVersion'), busy || v.index <= 0, () => go(v.ids[v.index - 1])),
     h('span', { class: 'count', text: `${v.index + 1} / ${v.ids.length}` }),
-    mk('next', t('nextVersion'), v.index >= v.ids.length - 1, () => go(v.ids[v.index + 1])),
+    mk('next', tip || t('nextVersion'), busy || v.index >= v.ids.length - 1, () => go(v.ids[v.index + 1])),
   ]);
 }
 
@@ -1915,7 +1937,10 @@ function applyChatEvent(event, data, ctx) {
           id, role: 'assistant', content: '', reasoning: '', annotations: [],
           serverToolCalls: [], createdAt: Date.now(), streaming: true, model: eff().model,
         };
-        appendBranch(conv, chainTail(conv)?.id ?? null, [m]);
+        // 用服务端给的挂载点（重新生成/编辑重发时是目标消息的父节点），
+        // 找不到才退回当前链尾 —— 否则流式期间会错挂到旧回答下面
+        const pid = data.parentId ?? null;
+        appendBranch(conv, pid && msgById(conv, pid) ? pid : (chainTail(conv)?.id ?? null), [m]);
         created = true;
       }
       m.streaming = true;
@@ -1956,7 +1981,8 @@ function applyChatEvent(event, data, ctx) {
       break;
     }
     case 'tool.result': {
-      const m = ctx.assistant || [...(conv.messages || [])].reverse().find((x) => x.role === 'assistant');
+      // 兜底也只能取当前分支链尾的助手消息，不能拿全量 messages 的最后一条
+      const m = ctx.assistant || [...visibleMessages(conv)].reverse().find((x) => x.role === 'assistant');
       if (!m) break;
       m.toolResults = (m.toolResults || []).filter((r) => r.id !== data.callId);
       m.toolResults.push({ id: data.callId, name: data.name, args: data.args || '', content: data.text || '', ok: data.ok !== false, ms: data.ms || 0 });
@@ -2026,8 +2052,16 @@ function applyChatEvent(event, data, ctx) {
       break;
     }
     case 'round.end': {
-      const m = msgById(conv, data.message?.id) || ctx.assistant;
-      if (!m || !data.message) break;
+      if (!data.message) break;
+      let m = msgById(conv, data.message.id);
+      if (!m) {
+        // 服务端新建、本地还没收到的消息（如轮次上限的收尾回答）：挂到当前链尾
+        m = {
+          id: data.message.id, role: 'assistant', content: '', reasoning: '', annotations: [],
+          serverToolCalls: [], createdAt: Date.now(), streaming: false,
+        };
+        appendBranch(conv, chainTail(conv)?.id ?? null, [m]);
+      }
       const { message } = data;
       m.content = message.content || '';
       m.reasoning = message.reasoning || '';
@@ -2268,7 +2302,9 @@ function applyAttachSnapshot(conv, data, ctx) {
       id: snap.id, role: 'assistant', content: '', reasoning: '', annotations: [],
       serverToolCalls: [], createdAt: Date.now(), streaming: true,
     };
-    appendBranch(conv, chainTail(conv)?.id ?? null, [m]);
+    // 服务端快照带 parentId 时按它的位置挂，别硬接到当前链尾（可能是别的分支的 run）
+    const pid = snap.parentId ?? null;
+    appendBranch(conv, pid && msgById(conv, pid) ? pid : (chainTail(conv)?.id ?? null), [m]);
   }
   m.content = snap.content || '';
   m.reasoning = snap.reasoning || '';
@@ -3161,7 +3197,8 @@ function exportConversation(id) {
   const c = getConversation(id);
   if (!c) return;
   const lines = [`# ${convTitle(c)}`, '', `> 导出时间：${new Date().toLocaleString()}`, ''];
-  for (const m of c.messages) {
+  // 导出当前分支链；被切走的旧版本/编辑前版本不重复混进导出稿
+  for (const m of visibleMessages(c)) {
     if (m.role === 'user') {
       lines.push('## 你', '', m.content || '', '');
       if (m.attachments?.length) lines.push(`_附件：${m.attachments.map((a) => a.name).join('、')}_`, '');

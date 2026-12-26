@@ -13,12 +13,13 @@
 export function normalizeConv(conv) {
   if (!conv) return conv;
   const msgs = conv.messages || [];
-  if (conv.rootMessageId !== undefined) return conv;
+  // 有根（新树结构）就原样返回；root 缺失 / 为 null（旧数据、旧导入包、空壳）才按顺序补单链
+  if (conv.rootMessageId !== undefined && conv.rootMessageId !== null) return conv;
 
   conv.rootMessageId = msgs[0]?.id ?? null;
   msgs.forEach((m, i) => {
     if (m.parentId === undefined) m.parentId = msgs[i - 1]?.id ?? null;
-    if (m.selectedChildId === undefined) m.selectedChildId = msgs[i + 1]?.id;
+    if (m.selectedChildId === undefined) m.selectedChildId = msgs[i + 1]?.id ?? null;
   });
   return conv;
 }
@@ -27,7 +28,8 @@ export function normalizeConv(conv) {
 export function visibleMessages(conv) {
   if (!conv) return [];
   normalizeConv(conv);
-  const byId = new Map(conv.messages.map((m) => [m.id, m]));
+  const msgs = conv.messages || [];
+  const byId = new Map(msgs.map((m) => [m.id, m]));
   const path = [];
   const seen = new Set();
   let id = conv.rootMessageId;
@@ -38,7 +40,8 @@ export function visibleMessages(conv) {
     path.push(m);
     id = m.selectedChildId ?? null;
   }
-  return path;
+  // 树损坏/根丢失（链一条都走不出来）时退回数组顺序，绝不把消息全藏起来
+  return path.length ? path : msgs.slice();
 }
 
 /** 链尾（新消息挂在这里） */
