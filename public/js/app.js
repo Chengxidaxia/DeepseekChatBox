@@ -1,5 +1,5 @@
 /* DeepSeek Chatbox —— 主流程 */
-import { $, $$, h, uid, uuid, escapeHtml, formatBytes, formatTime, copyText, toast, compressImage, readAsText, download, debounce, estimateTokens } from './util.js';
+import { $, $$, h, uid, uuid, escapeHtml, formatBytes, formatTime, copyText, toast, compressImage, readAsText, download, debounce, estimateTokens, pagerBar } from './util.js';
 import {
   settings, ui, meta as storeMeta, saveSettings, saveUI, allConversations, getConversation,
   createConversation, updateConversation, deleteConversation, saveConversations, groupConversations,
@@ -742,29 +742,6 @@ function syncChatPageUrl(page) {
   } catch { /* file:// 等环境忽略 */ }
 }
 
-/** 对话页分页条（样式复用上下文编辑器的分页条） */
-function chatPager(page, pageCount, total, groups) {
-  const prev = h('button', { class: 'ctxedit-pgbtn', type: 'button', text: '‹ 上一页' });
-  prev.disabled = page <= 1;
-  prev.addEventListener('click', () => goChatPage(page - 1));
-  const next = h('button', { class: 'ctxedit-pgbtn', type: 'button', text: '下一页 ›' });
-  next.disabled = page >= pageCount;
-  next.addEventListener('click', () => goChatPage(page + 1));
-  const sel = h('select', { class: 'ctxedit-pgsel', title: '跳到指定页' });
-  for (let i = 1; i <= pageCount; i++) {
-    const o = h('option', { value: String(i), text: `第 ${i} 页` });
-    if (i === page) o.selected = true;
-    sel.append(o);
-  }
-  sel.addEventListener('change', () => goChatPage(Number(sel.value) || 1));
-  return h('div', { class: 'ctxedit-pager chat-pager' }, [
-    prev,
-    h('span', { class: 'ctxedit-pginfo', text: `第 ${page} / ${pageCount} 页 · 共 ${total} 条 / ${groups} 组（每页最多 ${CHAT_PAGE_SIZE} 条，按对话组切页）` }),
-    next,
-    sel,
-  ]);
-}
-
 /** 切到指定页（1-based）：页码写进网址；到最后一页时恢复跟随输出 */
 function goChatPage(p) {
   const conv = currentConversation();
@@ -812,7 +789,6 @@ function renderChat() {
   const pendingHit = chatFind.pending;
   chatFind.pending = null;
 
-  if (pages.length > 1) els.viewInner.append(chatPager(page, lastPage, all.length, chatGroups(all).length));
   const versions = messageVersions(conv);
   // 先规划：连续「纯工具」往返连同紧随其后的收尾正文合并成一条助手消息
   //（官方风格：工具调用、思考、正文在同一条回答里，用量也只显示一行）
@@ -840,7 +816,7 @@ function renderChat() {
       : messageView(it.m, versions);
     if (node) els.viewInner.append(node);
   }
-  if (pages.length > 1) els.viewInner.append(chatPager(page, lastPage, all.length, chatGroups(all).length));
+  if (pages.length > 1) els.viewInner.append(pagerBar({ page, pageCount: lastPage, onChange: goChatPage }));
 
   const applyScroll = () => {
     if (pendingHit) {

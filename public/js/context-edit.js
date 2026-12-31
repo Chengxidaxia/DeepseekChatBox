@@ -17,7 +17,7 @@
  * 被放弃的其它分支原样保留。
  */
 
-import { h, toast } from './util.js';
+import { h, toast, pagerBar } from './util.js';
 import { allConversations } from './store.js';
 
 const ROLES = [
@@ -116,6 +116,7 @@ function groupPreview(items, g) {
 }
 
 function roleName(id) {
+  if (id === 'tool') return '工具';
   return (ROLES.find((r) => r.id === id) || ROLES[0]).name;
 }
 
@@ -145,7 +146,8 @@ function autosizeAll(rootEl) {
 export function renderContextEditor(conv) {
   const items = linearize(conv).map((m) => ({
     id: m.id,
-    role: m.role === 'system' ? 'system' : (m.role === 'assistant' ? 'assistant' : 'user'),
+    // tool 消息必须原样保留角色：以前会被当成 user，保存后 tool_call_id 配对全断
+    role: m.role === 'system' ? 'system' : (m.role === 'assistant' ? 'assistant' : (m.role === 'tool' ? 'tool' : 'user')),
     content: String(m.content || ''),
     createdAt: m.createdAt || 0,
   }));
@@ -310,15 +312,16 @@ export function renderContextEditor(conv) {
   };
 
   const updateCount = () => {
-    let u = 0; let a = 0; let s = 0;
+    let u = 0; let a = 0; let s = 0; let t = 0;
     for (const i of items) {
       if (i.role === 'user') u++;
       else if (i.role === 'assistant') a++;
+      else if (i.role === 'tool') t++;
       else s++;
     }
     const spState = sp.value === null ? '…' : (sp.value && sp.value.trim() ? '已设置' : '跟随默认');
     const pg = items.length ? `第 ${page}/${pageCount()} 页 · ` : '';
-    countEl.textContent = `${items.length} 条 / ${buildGroups(items).length} 组 · ${pg}用户 ${u} / 助手 ${a} / 系统 ${s} · 系统提示词 ${spState}`;
+    countEl.textContent = `${items.length} 条 / ${buildGroups(items).length} 组 · ${pg}用户 ${u} / 助手 ${a}${t ? ` / 工具 ${t}` : ''} / 系统 ${s} · 系统提示词 ${spState}`;
   };
 
   /** 跳页：只换当前页的 DOM，全量 items 不动 */
@@ -329,35 +332,8 @@ export function renderContextEditor(conv) {
     rerender({ scroll: 'top' });
   };
 
-  /** 分页条：上一页 / 第 X / N 页 / 下一页 + 跳页下拉 */
-  const pager = () => {
-    const n = pageCount();
-    const total = items.length;
-    const groups = buildGroups(items).length;
-    const prev = h('button', {
-      class: 'ctxedit-pgbtn', type: 'button', text: '‹ 上一页',
-      onclick: () => goPage(page - 1),
-    });
-    prev.disabled = page <= 1;
-    const next = h('button', {
-      class: 'ctxedit-pgbtn', type: 'button', text: '下一页 ›',
-      onclick: () => goPage(page + 1),
-    });
-    next.disabled = page >= n;
-    const sel = h('select', { class: 'ctxedit-pgsel', title: '跳到指定页' });
-    for (let i = 1; i <= n; i++) {
-      const o = h('option', { value: String(i), text: `第 ${i} 页` });
-      if (i === page) o.selected = true;
-      sel.append(o);
-    }
-    sel.addEventListener('change', () => goPage(Number(sel.value) || 1));
-    return h('div', { class: 'ctxedit-pager' }, [
-      prev,
-      h('span', { class: 'ctxedit-pginfo', text: `第 ${page} / ${n} 页 · 共 ${total} 条 / ${groups} 组（每页最多 ${PAGE} 条，按对话组切页）` }),
-      next,
-      sel,
-    ]);
-  };
+  /** 分页条：‹ x-2 x-1 x x+1 x+2 ›（只放在列表底部；点当前页可输入页码） */
+  const pager = () => pagerBar({ page, pageCount: pageCount(), onChange: goPage });
 
   /**
    * 只渲染当前页（按对话组切页，最多 PAGE 条）。
@@ -389,7 +365,6 @@ export function renderContextEditor(conv) {
       return;
     }
 
-    list.append(pager());
     const frag = document.createDocumentFragment();
     for (const g of pg.groups) {
       const size = g.end - g.start;
@@ -405,23 +380,31 @@ export function renderContextEditor(conv) {
         const m = items[k];
         const gi = k;   // 全局索引，splice 用
 
+        const isTool = m.role === 'tool';
         const badge = h('span', { class: 'ctxedit-badge', text: roleName(m.role) });
-        const roleSel = h('select', { class: 'ctxedit-role' });
-        for (const r of ROLES) {
-          const o = h('option', { value: r.id, text: r.name });
-          if (r.id === m.role) o.selected = true;
-          roleSel.append(o);
+        // 工具结果只读：保住 tool_call_id 与结果原文，不让它被误改成 user / 编辑正文
+        let roleCtl;
+        if (isTool) {
+          roleCtl = h('span', { class: 'ctxedit-role-static', text: '工具结果 · 只读' });
+        } else {
+          roleCtl = h('select', { class: 'ctxedit-role' });
+          for (const r of ROLES) {
+            const o = h('option', { value: r.id, text: r.name });
+            if (r.id === m.role) o.selected = true;
+            roleCtl.append(o);
+          }
+          // 改角色可能改变对话组边界（user 开启新组）→ 重排当前页
+          roleCtl.addEventListener('change', () => {
+            m.role = roleCtl.value;
+            rerender({ scroll: 'keep' });
+          });
         }
-        const item = h('div', { class: 'ctxedit-item ctxedit-msg', 'data-role': m.role, 'data-gi': String(gi) });
-        // 改角色可能改变对话组边界（user 开启新组）→ 重排当前页
-        roleSel.addEventListener('change', () => {
-          m.role = roleSel.value;
-          rerender({ scroll: 'keep' });
-        });
+        const item = h('div', { class: 'ctxedit-item ctxedit-msg' + (isTool ? ' ctxedit-toolmsg' : ''), 'data-role': m.role, 'data-gi': String(gi) });
 
-        const ta = h('textarea', { class: 'ctxedit-text', rows: 1, placeholder: '内容为空的消息不会写进上下文' });
+        const ta = h('textarea', { class: 'ctxedit-text', rows: 1, placeholder: isTool ? '工具结果' : '空消息保存时会被丢弃' });
         ta.value = m.content;
-        ta.addEventListener('input', () => { m.content = ta.value; autosize(ta); if (find.q) refreshFind(); });
+        if (isTool) ta.readOnly = true;
+        else ta.addEventListener('input', () => { m.content = ta.value; autosize(ta); if (find.q) refreshFind(); });
 
         const del = h('button', {
           class: 'icon-btn ctxedit-del', type: 'button', title: '删除这条',
@@ -435,7 +418,7 @@ export function renderContextEditor(conv) {
         item.append(
           h('div', { class: 'ctxedit-head' }, [
             badge,
-            roleSel,
+            roleCtl,
             h('span', { class: 'ctxedit-idx', text: '#' + (gi + 1) }),
             del,
           ]),
@@ -456,7 +439,7 @@ export function renderContextEditor(conv) {
       frag.append(box);
     }
     list.append(frag);
-    list.append(pager());
+    if (pageCount() > 1) list.append(pager());
 
     // 撑开高度 + 滚动。节点刚 append 时若还没进文档，scrollHeight 会是 0，
     // 所以延一帧再做一次兜底（只针对当前页 ~100 条，成本可忽略）。
@@ -505,9 +488,10 @@ export function renderContextEditor(conv) {
   };
 
   const save = async (btn) => {
+    // 已有消息即使正文为空也原样保留（如只带工具调用的 assistant）；只丢弃新插入的空条目
     const payload = items
       .map((m) => ({ id: m.id.startsWith('tmp') ? undefined : m.id, role: m.role, content: m.content.trim(), createdAt: m.createdAt || undefined }))
-      .filter((m) => m.content.length > 0);
+      .filter((m) => m.content.length > 0 || !!m.id);
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '保存中…';
@@ -533,7 +517,7 @@ export function renderContextEditor(conv) {
   const saveBtn = h('button', { class: 'btn primary', type: 'button', text: '保存', onclick: (e) => save(e.currentTarget) });
 
   bodyEl = h('div', { class: 'ctxedit-body' }, [
-    h('div', { class: 'ctxedit-hint', text: '这里改的是发给模型的完整上下文：最上面是系统提示词，下面是按顺序发送的消息（按对话组切页显示，组不拆开、每页最多 100 条，页码在网址的 ?page= 里，翻页只换显示内容，不影响保存）。右上角可在整个对话中搜索。可以删除不想要的消息、在任意位置插入新的，不要求一问一答成对。改完点保存；被放弃的其它分支不会被改动。' }),
+    h('div', { class: 'ctxedit-hint', text: '发给模型的完整上下文；翻页只换显示，不影响保存。' }),
     list,
   ]);
 

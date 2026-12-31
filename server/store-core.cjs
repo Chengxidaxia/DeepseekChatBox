@@ -440,18 +440,39 @@ function createStore({ dataDir, log = console.log, debug = null, defaults = null
       const newChain = [];
       for (const raw of list) {
         const role = String(raw && raw.role || '');
-        if (!roles.has(role)) return { ok: false, error: `未知角色：${role}` };
+        const want = raw && raw.id ? String(raw.id) : '';
+        const old = want && oldChainIds.has(want) ? byId.get(want) : null;
+        // 工具结果角色只允许原样保留（tool_call_id 配对不能被编辑掉）；新建消息不接受 tool
+        if (!roles.has(role) && !(role === 'tool' && old && old.role === 'tool')) {
+          return { ok: false, error: `未知角色：${role}` };
+        }
         const content = String(raw && raw.content || '');
         if (content.length > 200000) return { ok: false, error: '单条内容超过 200000 字符' };
-        const want = raw && raw.id ? String(raw.id) : '';
         let id;
-        if (want && oldChainIds.has(want) && !used.has(want)) id = want;
+        if (old && !used.has(want)) id = want;
         else {
           do { id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
           while (allIds.has(id) || used.has(id));
         }
         used.add(id);
-        newChain.push({ id, role, content, createdAt: Number(raw && raw.createdAt) || Date.now() });
+        const createdAt = Number(raw && raw.createdAt) || (old ? Number(old.createdAt) || Date.now() : Date.now());
+        // 保留同 id 旧消息的全部派生字段（思考内容 reasoning / 思考耗时 / 附件 / 工具调用 /
+        // 引用 annotations / 用量与费用 / 模型 …）—— 编辑器只改角色与正文，
+        // 以前这里重建节点只带 id/role/content/createdAt，保存一次思考全丢、附件全丢。
+        let node;
+        if (old && id === want) {
+          node = { ...old, id, role, content, createdAt };
+          if (role !== old.role) {
+            // 角色确实被改了：清掉只属于原角色的字段，免得 user 消息带着 reasoning / toolCalls
+            for (const k of ['toolCalls', 'toolResults', 'serverToolCalls', 'reasoning', 'reasoningSeconds',
+              'model', 'usage', 'cost', 'finishReason', 'refusal', 'error', 'aborted', 'annotations',
+              'attachments', 'tool_call_id', 'name', 'toolOk', 'toolMs']) delete node[k];
+          }
+          if (node.streaming) node.streaming = false;
+        } else {
+          node = { id, role, content, createdAt };
+        }
+        newChain.push(node);
       }
       const newIds = new Set(newChain.map((n) => n.id));
 

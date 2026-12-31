@@ -194,3 +194,66 @@ export function bus() {
     },
   };
 }
+
+/**
+ * 通用分页条：‹ [x-2] [x-1] [x] [x+1] [x+2] ›
+ * 只显示页码与左右箭头，不附带统计说明；当前页码点一下变成输入框
+ * （回车 / 失焦跳转，Esc 取消）。
+ */
+export function pagerBar({ page, pageCount, onChange }) {
+  const nav = h('div', { class: 'pager' });
+  const total = Math.max(1, Number(pageCount) || 1);
+  const cur = Math.min(total, Math.max(1, Number(page) || 1));
+  const go = (n) => {
+    const t = Math.min(total, Math.max(1, n));
+    if (t !== cur) onChange(t);
+  };
+  const arrow = (dir, text, title) => {
+    const b = h('button', { class: 'pager-btn pager-arrow', type: 'button', title, 'aria-label': title, text });
+    if (dir < 0 ? cur <= 1 : cur >= total) b.disabled = true;
+    else b.addEventListener('click', () => go(cur + dir));
+    return b;
+  };
+  nav.append(arrow(-1, '‹', '上一页'));
+  const W = 5;
+  let start = Math.max(1, cur - Math.floor(W / 2));
+  let end = Math.min(total, start + W - 1);
+  start = Math.max(1, end - W + 1);
+  for (let n = start; n <= end; n++) {
+    if (n !== cur) {
+      const b = h('button', { class: 'pager-btn', type: 'button', text: String(n), title: `第 ${n} 页` });
+      b.addEventListener('click', () => onChange(n));
+      nav.append(b);
+      continue;
+    }
+    // 当前页：点击后原地变成输入框
+    const curBtn = h('button', { class: 'pager-btn pager-cur', type: 'button', text: String(n), title: '点击输入页码', 'aria-label': `第 ${n} 页，点击输入页码` });
+    curBtn.addEventListener('click', () => {
+      const inp = h('input', { class: 'pager-input', type: 'text', inputmode: 'numeric', 'aria-label': '输入页码' });
+      inp.value = String(cur);
+      let done = false;
+      const finish = (commit) => {
+        if (done) return;
+        done = true;
+        const restore = () => inp.replaceWith(curBtn);
+        if (!commit) { restore(); return; }
+        const v = parseInt(String(inp.value).trim(), 10);
+        if (!Number.isFinite(v)) { restore(); return; }
+        const t = Math.min(total, Math.max(1, v));
+        if (t === cur) { restore(); return; }
+        onChange(t);
+      };
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      });
+      inp.addEventListener('blur', () => finish(true));
+      curBtn.replaceWith(inp);
+      inp.focus();
+      inp.select();
+    });
+    nav.append(curBtn);
+  }
+  nav.append(arrow(1, '›', '下一页'));
+  return nav;
+}
