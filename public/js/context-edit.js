@@ -1,5 +1,5 @@
 /**
- * 上下文编辑器（v1.18.3，v1.19.1 性能重写；分页制）
+ * 上下文编辑器（v1.18.3，v1.19.1 性能重写；分页制 + 对话组 + 全对话搜索）
  *
  * 地址：/a/edit/s/<uuid> —— 就是把对话链接里的 chat 换成 edit。
  * 编辑时整条上下文是静止的：这里只渲染纯文本域，不挂流式、不跟随运行中的对话。
@@ -8,9 +8,11 @@
  * v1.18.3 起把「系统提示词」也放进来了：它不在 messages 里，而是会话自己的设置，
  * 但它确实会作为第一条 system 消息发出去，所以列表最上面单独一张卡，改完一起保存。
  *
- * 渲染：分页制 —— 每页 PAGE 条，只把当前页放进 DOM（默认打开最后一页），
- * 顶部/底部都有分页条（上一页 / 下一页 / 页码跳转）。items 始终持有全量数据，
+ * 渲染：分页制 —— 按「对话组」切页（每条 user 开启新的一组，组内是它之后到下一条 user
+ * 之前的所有消息；组绝不跨页拆开；每页最多 PAGE 条；单组超长时独占一页；默认最后一页）。
+ * 页码写进网址 ?page=N（刷新 / 复制链接都能回到当前页）。items 始终持有全量数据，
  * 保存时照旧整份提交，分页不影响写回内容。
+ * 搜索：在整个对话（跨所有页）里查找，回车 / Shift+回车切换命中，命中项自动翻到对应页并选中。
  * 编辑只作用于「当前选中的分支链」（linearize 按 selectedChildId 走），服务端只替换这条链，
  * 被放弃的其它分支原样保留。
  */
@@ -24,7 +26,7 @@ const ROLES = [
   { id: 'system', name: '系统' },
 ];
 
-/** 每页条数 */
+/** 每页条数上限（按对话组切页，组不拆开） */
 const PAGE = 100;
 const MIN_H = 38;
 const MAX_H = 480;
@@ -55,6 +57,62 @@ function linearize(conv) {
     cur = cur.selectedChildId ? byId.get(cur.selectedChildId) : null;
   }
   return out.length ? out : msgs;
+}
+
+/**
+ * 把线性消息按「对话组」切开（只影响展示与分页，不改动 items）：
+ * 每条 user 消息开启新的一组，包含它之后、下一条 user 之前的所有消息；
+ * 开头不是 user 的消息（如历史遗留的 system / assistant）单独成前置组。
+ */
+function buildGroups(items) {
+  const groups = [];
+  let cur = null;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!cur || it.role === 'user') {
+      cur = { idx: groups.length + 1, start: i, end: i + 1, lead: false };
+      groups.push(cur);
+    } else {
+      cur.end = i + 1;
+    }
+  }
+  if (groups.length && items[0].role !== 'user') groups[0].lead = true;
+  return groups;
+}
+
+/**
+ * 按对话组切页：每页最多 PAGE 条，组绝不跨页拆开；
+ * 单个组本身超过 PAGE 条时独占一页。
+ */
+function buildPages(items) {
+  const pages = [];
+  let cur = null;
+  let count = 0;
+  for (const g of buildGroups(items)) {
+    const size = g.end - g.start;
+    if (cur && count + size > PAGE) { pages.push(cur); cur = null; count = 0; }
+    if (!cur) { cur = { start: g.start, end: g.end, groups: [] }; count = 0; }
+    cur.groups.push(g);
+    cur.end = g.end;
+    count += size;
+  }
+  if (cur) pages.push(cur);
+  return pages;
+}
+
+/** 某个全局下标落在第几页（1-based） */
+function pageOfIndex(items, idx) {
+  const ps = buildPages(items);
+  for (let i = 0; i < ps.length; i++) if (idx < ps[i].end) return i + 1;
+  return Math.max(1, ps.length);
+}
+
+/** 分组头部的预览文字：取组内第一条消息的开头 */
+function groupPreview(items, g) {
+  const first = items[g.start];
+  const text = String(first && first.content || '').replace(/\s+/g, ' ').trim();
+  if (!text) return g.lead ? '开头的非提问消息' : '（空）';
+  return text.length > 48 ? text.slice(0, 48) + '…' : text;
 }
 
 function roleName(id) {
@@ -102,10 +160,116 @@ export function renderContextEditor(conv) {
   const spBox = h('div', { class: 'ctxedit-item ctxedit-sys', 'data-role': 'system' });
   let bodyEl = null;
   let firstPaint = true;
-  let page = Math.max(1, Math.ceil(items.length / PAGE));   // 1-based：默认打开最后一页
+  // 1-based：默认打开最后一页；网址带 ?page=N 时打开指定页（越界、非整数自动夹回范围）
+  const urlPage = Number(new URLSearchParams(location.search).get('page'));
+  let page = Number.isInteger(urlPage) && urlPage >= 1 ? urlPage : Math.max(1, buildPages(items).length);
 
-  const pageCount = () => Math.max(1, Math.ceil(items.length / PAGE));
+  const pageCount = () => Math.max(1, buildPages(items).length);
   const clampPage = () => { page = Math.min(pageCount(), Math.max(1, page)); };
+
+  /** 页码写进网址（?page=N）：刷新、复制链接都能回到同一页 */
+  const syncPageUrl = () => {
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set('page', String(page));
+      if (u.href === location.href) return;
+      history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+    } catch { /* file:// 等环境忽略 */ }
+  };
+
+  /* ---------- 全对话搜索（跨所有页） ---------- */
+  const find = { q: '', hits: [], idx: -1 };
+  const findInput = h('input', {
+    class: 'ctxedit-find-input', type: 'search', placeholder: '在整个对话中搜索',
+    'aria-label': '在整个对话中搜索', autocomplete: 'off', spellcheck: 'false',
+  });
+  const findCount = h('span', { class: 'ctxedit-find-count' });
+  const findPrev = h('button', { class: 'ctxedit-find-btn', type: 'button', title: '上一个（Shift+Enter）', text: '‹' });
+  const findNext = h('button', { class: 'ctxedit-find-btn', type: 'button', title: '下一个（Enter）', text: '›' });
+  findPrev.disabled = true;
+  findNext.disabled = true;
+
+  const collectHits = (q) => {
+    const needle = String(q || '').trim().toLowerCase();
+    if (!needle) return [];
+    const hits = [];
+    for (let gi = 0; gi < items.length; gi++) {
+      const at = String(items[gi].content || '').toLowerCase().indexOf(needle);
+      if (at >= 0) hits.push({ gi, at, len: needle.length });
+    }
+    return hits;
+  };
+
+  const updateFindCount = () => {
+    const n = find.hits.length;
+    if (!find.q.trim()) {
+      findCount.textContent = '';
+    } else {
+      findCount.textContent = n ? `${find.idx >= 0 ? find.idx + 1 : '-'} / ${n}` : '无匹配';
+    }
+    findPrev.disabled = findNext.disabled = n === 0;
+  };
+
+  /** 内容被增删改后，按现有查询重算命中（不跳转） */
+  const refreshFind = () => {
+    find.hits = collectHits(find.q);
+    if (find.idx >= find.hits.length) find.idx = find.hits.length - 1;
+    updateFindCount();
+  };
+
+  /** 定位到当前页里命中的文本域并选中匹配文本 */
+  const focusHit = (hit) => {
+    const ta = list.querySelector(`.ctxedit-msg[data-gi="${hit.gi}"] textarea`);
+    if (!ta) return;
+    ta.focus({ preventScroll: true });
+    try { ta.setSelectionRange(hit.at, hit.at + hit.len); } catch { /* ignore */ }
+    (ta.closest('.ctxedit-item') || ta).scrollIntoView({ block: 'center' });
+  };
+
+  const jumpToHit = (i) => {
+    const n = find.hits.length;
+    if (!n) return;
+    find.idx = ((i % n) + n) % n;
+    updateFindCount();
+    const hit = find.hits[find.idx];
+    const targetPage = pageOfIndex(items, hit.gi);
+    if (targetPage !== page) {
+      page = targetPage;
+      rerender({ scroll: 'hit', focusIdx: hit.gi, selAt: hit.at, selLen: hit.len });
+    } else {
+      focusHit(hit);
+    }
+  };
+
+  findInput.addEventListener('input', () => {
+    find.q = findInput.value;
+    find.idx = -1;
+    find.hits = collectHits(find.q);
+    updateFindCount();
+    if (!find.hits.length) return;
+    // 优先从当前页往后找第一条，找不到再回到第一条
+    const ps = buildPages(items);
+    const start = (ps[page - 1] || { start: 0 }).start;
+    let k = find.hits.findIndex((x) => x.gi >= start);
+    if (k < 0) k = 0;
+    jumpToHit(k);
+  });
+  findInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (find.hits.length) jumpToHit(find.idx + (e.shiftKey ? -1 : 1));
+    } else if (e.key === 'Escape') {
+      findInput.value = '';
+      find.q = '';
+      find.idx = -1;
+      find.hits = [];
+      updateFindCount();
+      findInput.blur();
+    }
+  });
+  findPrev.addEventListener('click', () => jumpToHit(find.idx - 1));
+  findNext.addEventListener('click', () => jumpToHit(find.idx + 1));
+  const findBox = h('div', { class: 'ctxedit-find' }, [findInput, findCount, findPrev, findNext]);
 
   const renderSp = () => {
     spBox.replaceChildren();
@@ -154,7 +318,7 @@ export function renderContextEditor(conv) {
     }
     const spState = sp.value === null ? '…' : (sp.value && sp.value.trim() ? '已设置' : '跟随默认');
     const pg = items.length ? `第 ${page}/${pageCount()} 页 · ` : '';
-    countEl.textContent = `${items.length} 条 · ${pg}用户 ${u} / 助手 ${a} / 系统 ${s} · 系统提示词 ${spState}`;
+    countEl.textContent = `${items.length} 条 / ${buildGroups(items).length} 组 · ${pg}用户 ${u} / 助手 ${a} / 系统 ${s} · 系统提示词 ${spState}`;
   };
 
   /** 跳页：只换当前页的 DOM，全量 items 不动 */
@@ -169,6 +333,7 @@ export function renderContextEditor(conv) {
   const pager = () => {
     const n = pageCount();
     const total = items.length;
+    const groups = buildGroups(items).length;
     const prev = h('button', {
       class: 'ctxedit-pgbtn', type: 'button', text: '‹ 上一页',
       onclick: () => goPage(page - 1),
@@ -188,21 +353,23 @@ export function renderContextEditor(conv) {
     sel.addEventListener('change', () => goPage(Number(sel.value) || 1));
     return h('div', { class: 'ctxedit-pager' }, [
       prev,
-      h('span', { class: 'ctxedit-pginfo', text: `第 ${page} / ${n} 页 · 共 ${total} 条（每页 ${PAGE} 条）` }),
+      h('span', { class: 'ctxedit-pginfo', text: `第 ${page} / ${n} 页 · 共 ${total} 条 / ${groups} 组（每页最多 ${PAGE} 条，按对话组切页）` }),
       next,
       sel,
     ]);
   };
 
   /**
-   * 只渲染当前页（最多 PAGE 条）。
-   * opts.scroll: 'top' 翻页到顶 | 'bottom' 首屏落底 | 'focus' 滚到新插入的那条
+   * 只渲染当前页（按对话组切页，最多 PAGE 条）。
+   * opts.scroll: 'top' 翻页到顶 | 'bottom' 落底 | 'keep' 保持位置 | 'hit' 滚到搜索命中那条
+   * opts.focusIdx / opts.selAt / opts.selLen：命中条目的全局下标与文本选区
    */
   const rerender = (opts = {}) => {
     clampPage();
+    syncPageUrl();
     const total = items.length;
-    const start = (page - 1) * PAGE;
-    const end = Math.min(total, start + PAGE);
+    const pgs = buildPages(items);
+    const pg = pgs[page - 1] || { groups: [] };
 
     list.replaceChildren();
     updateCount();
@@ -214,8 +381,9 @@ export function renderContextEditor(conv) {
         class: 'ctxedit-insert', type: 'button', title: '在这里插入一条消息',
         onclick: () => {
           items.splice(0, 0, { id: newId(), role: 'user', content: '', createdAt: 0 });
+          refreshFind();
           page = 1;
-          rerender({ scroll: 'focus', focusIdx: 0 });
+          rerender({ scroll: 'hit', focusIdx: 0 });
         },
       }, ['+ 插入']));
       return;
@@ -223,59 +391,69 @@ export function renderContextEditor(conv) {
 
     list.append(pager());
     const frag = document.createDocumentFragment();
-    for (let k = start; k < end; k++) {
-      const m = items[k];
-      const gi = k;   // 全局索引，splice 用
-
-      const badge = h('span', { class: 'ctxedit-badge', text: roleName(m.role) });
-      const roleSel = h('select', { class: 'ctxedit-role' });
-      for (const r of ROLES) {
-        const o = h('option', { value: r.id, text: r.name });
-        if (r.id === m.role) o.selected = true;
-        roleSel.append(o);
-      }
-      const item = h('div', { class: 'ctxedit-item ctxedit-msg', 'data-role': m.role, 'data-gi': String(gi) });
-      // 改角色只需改这张卡的属性与标签，不重建整份列表
-      roleSel.addEventListener('change', () => {
-        m.role = roleSel.value;
-        item.setAttribute('data-role', m.role);
-        badge.textContent = roleName(m.role);
-        updateCount();
-      });
-
-      const ta = h('textarea', { class: 'ctxedit-text', rows: 1, placeholder: '内容为空的消息不会写进上下文' });
-      ta.value = m.content;
-      ta.addEventListener('input', () => { m.content = ta.value; autosize(ta); });
-
-      const del = h('button', {
-        class: 'icon-btn ctxedit-del', type: 'button', title: '删除这条',
-        onclick: () => {
-          items.splice(gi, 1);
-          // 本页删空且不是第一页 → 退到上一页
-          if (start >= items.length && page > 1) page--;
-          rerender();
-        },
-      }, ['删除']);
-
-      item.append(
-        h('div', { class: 'ctxedit-head' }, [
-          badge,
-          roleSel,
-          h('span', { class: 'ctxedit-idx', text: '#' + (gi + 1) }),
-          del,
+    for (const g of pg.groups) {
+      const size = g.end - g.start;
+      const box = h('div', { class: 'ctxedit-group', 'data-group': String(g.idx) }, [
+        h('div', { class: 'ctxedit-group-head' }, [
+          h('span', { class: 'ctxedit-group-title', text: g.lead ? '前置消息' : `对话组 #${g.idx}` }),
+          h('span', { class: 'ctxedit-group-preview', text: groupPreview(items, g) }),
+          h('span', { class: 'ctxedit-group-meta', text: `${size} 条` }),
         ]),
-        ta,
-      );
-      frag.append(item);
-      frag.append(h('button', {
-        class: 'ctxedit-insert', type: 'button', title: '在这里插入一条消息',
-        onclick: () => {
-          const at = gi + 1;
-          items.splice(at, 0, { id: newId(), role: 'user', content: '', createdAt: 0 });
-          page = Math.floor(at / PAGE) + 1;    // 跳到新条目所在页
-          rerender({ scroll: 'focus', focusIdx: at });
-        },
-      }, ['+ 插入']));
+      ]);
+
+      for (let k = g.start; k < g.end; k++) {
+        const m = items[k];
+        const gi = k;   // 全局索引，splice 用
+
+        const badge = h('span', { class: 'ctxedit-badge', text: roleName(m.role) });
+        const roleSel = h('select', { class: 'ctxedit-role' });
+        for (const r of ROLES) {
+          const o = h('option', { value: r.id, text: r.name });
+          if (r.id === m.role) o.selected = true;
+          roleSel.append(o);
+        }
+        const item = h('div', { class: 'ctxedit-item ctxedit-msg', 'data-role': m.role, 'data-gi': String(gi) });
+        // 改角色可能改变对话组边界（user 开启新组）→ 重排当前页
+        roleSel.addEventListener('change', () => {
+          m.role = roleSel.value;
+          rerender({ scroll: 'keep' });
+        });
+
+        const ta = h('textarea', { class: 'ctxedit-text', rows: 1, placeholder: '内容为空的消息不会写进上下文' });
+        ta.value = m.content;
+        ta.addEventListener('input', () => { m.content = ta.value; autosize(ta); if (find.q) refreshFind(); });
+
+        const del = h('button', {
+          class: 'icon-btn ctxedit-del', type: 'button', title: '删除这条',
+          onclick: () => {
+            items.splice(gi, 1);
+            refreshFind();
+            rerender();
+          },
+        }, ['删除']);
+
+        item.append(
+          h('div', { class: 'ctxedit-head' }, [
+            badge,
+            roleSel,
+            h('span', { class: 'ctxedit-idx', text: '#' + (gi + 1) }),
+            del,
+          ]),
+          ta,
+        );
+        box.append(item);
+        box.append(h('button', {
+          class: 'ctxedit-insert', type: 'button', title: '在这里插入一条消息',
+          onclick: () => {
+            const at = gi + 1;
+            items.splice(at, 0, { id: newId(), role: 'user', content: '', createdAt: 0 });
+            refreshFind();
+            page = pageOfIndex(items, at);    // 跳到新条目所在页
+            rerender({ scroll: 'hit', focusIdx: at });
+          },
+        }, ['+ 插入']));
+      }
+      frag.append(box);
     }
     list.append(frag);
     list.append(pager());
@@ -286,14 +464,21 @@ export function renderContextEditor(conv) {
       if (!bodyEl) return;
       autosizeAll(list);
       if (opts.scroll === 'top') bodyEl.scrollTop = 0;
-      else if (opts.scroll === 'focus') {
+      else if (opts.scroll === 'hit') {
         const idx = opts.focusIdx ?? -1;
-        const el = idx >= 0 ? list.querySelector(`.ctxedit-msg[data-gi="${idx}"] textarea`) : null;
-        if (el) {
-          el.focus({ preventScroll: true });
-          el.scrollIntoView({ block: 'center' });
+        const ta = idx >= 0 ? list.querySelector(`.ctxedit-msg[data-gi="${idx}"] textarea`) : null;
+        if (ta) {
+          ta.focus({ preventScroll: true });
+          if (opts.selAt != null) {
+            try { ta.setSelectionRange(opts.selAt, opts.selAt + (opts.selLen || 0)); } catch { /* ignore */ }
+          }
+          (ta.closest('.ctxedit-item') || ta).scrollIntoView({ block: 'center' });
         }
-      } else if (firstPaint || opts.scroll === 'bottom') bodyEl.scrollTop = bodyEl.scrollHeight;
+      } else if (firstPaint) {
+        bodyEl.scrollTop = page >= pageCount() ? bodyEl.scrollHeight : 0;
+      } else if (opts.scroll === 'bottom') {
+        bodyEl.scrollTop = bodyEl.scrollHeight;
+      }
     };
     firstPaint = false;
     requestAnimationFrame(apply);
@@ -348,7 +533,7 @@ export function renderContextEditor(conv) {
   const saveBtn = h('button', { class: 'btn primary', type: 'button', text: '保存', onclick: (e) => save(e.currentTarget) });
 
   bodyEl = h('div', { class: 'ctxedit-body' }, [
-    h('div', { class: 'ctxedit-hint', text: '这里改的是发给模型的完整上下文：最上面是系统提示词，下面是按顺序发送的消息（按页显示，每页 100 条，翻页只换显示内容，不影响保存）。可以删除不想要的消息、在任意位置插入新的，不要求一问一答成对。改完点保存；被放弃的其它分支不会被改动。' }),
+    h('div', { class: 'ctxedit-hint', text: '这里改的是发给模型的完整上下文：最上面是系统提示词，下面是按顺序发送的消息（按对话组切页显示，组不拆开、每页最多 100 条，页码在网址的 ?page= 里，翻页只换显示内容，不影响保存）。右上角可在整个对话中搜索。可以删除不想要的消息、在任意位置插入新的，不要求一问一答成对。改完点保存；被放弃的其它分支不会被改动。' }),
     list,
   ]);
 
@@ -356,7 +541,7 @@ export function renderContextEditor(conv) {
     h('header', { class: 'ctxedit-head-bar' }, [
       h('a', { class: 'ctxedit-back', href: '/a/chat/s/' + chatKey, text: '← 返回对话' }),
       h('div', { class: 'ctxedit-title', text: conv.title || '未命名对话' }),
-      h('div', { class: 'ctxedit-tools' }, [countEl, saveBtn]),
+      h('div', { class: 'ctxedit-tools' }, [findBox, countEl, saveBtn]),
     ]),
     bodyEl,
   );

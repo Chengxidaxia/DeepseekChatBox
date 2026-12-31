@@ -34,7 +34,8 @@ const state = {
   stopped: false,      // 用户点了停止：工具轮/工具执行循环据此尽早退出
   followBottom: true,  // 是否跟随输出滚动：用户手动上翻时置 false
   renderConvId: null,  // 当前渲染窗口属于哪个会话
-  renderLimit: 0,      // 窗口内渲染多少条消息（从尾部算），0 = 用默认值
+  chatPage: 0,         // 对话页分页：0 = 跟随最后一页；>0 = 固定在第 N 页（与网址 ?page= 同步）
+  chatScroll: null,    // 下一次 renderChat 后的滚动意图：'top' | null
   controller: null,
   attachments: [],
   models: cachedModels(),
@@ -117,6 +118,13 @@ const els = {
   bulkDelete: $('#btnBulkDelete'),
   bulkExportBtn: $('#btnBulkExport'),
   newChatBtn: $('#btnNewChat'),
+  btnFindChat: $('#btnFindChat'),
+  chatFind: $('#chatFind'),
+  chatFindInput: $('#chatFindInput'),
+  chatFindCount: $('#chatFindCount'),
+  chatFindPrev: $('#chatFindPrev'),
+  chatFindNext: $('#chatFindNext'),
+  chatFindClose: $('#chatFindClose'),
 };
 
 /* ------------------------------ 主题 / 语言 ------------------------------ */
@@ -541,6 +549,8 @@ function openConversation(id) {
   if (prev && prev !== id) detachViewRun(prev);
   state.currentId = id;
   state.followBottom = true;   // 切会话总是落在最新一条
+  state.chatPage = 0;          // 新会话从最后一页开始（切走前的页码不带过去）
+  state.chatScroll = null;
   syncRoute(true);          // 切会话记一条历史，支持浏览器后退
   renderSidebar();
   renderChat();
@@ -559,6 +569,8 @@ function newChat() {
   if (prev) detachViewRun(prev);
   state.currentId = null;
   state.followBottom = true;
+  state.chatPage = 0;
+  state.chatScroll = null;
   state.draftToggles = {};
   syncRoute(true);          // 新对话回根路径，记一条历史
   state.attachments = [];
@@ -623,8 +635,12 @@ function syncRoute(push = false) {
   const here = location.pathname;
   if (here === target) return;
   try {
-    // 保留 ?q= / ?demo= / ?fast= 这类一次性参数，不打断现有入口
-    history[push ? 'pushState' : 'replaceState']({ dsConv: state.currentId || null }, '', target + location.search);
+    // 保留 ?q= / ?demo= / ?fast= 这类一次性参数，不打断现有入口；
+    // page 属于具体会话，切会话时不带过去（由 renderChat 按新会话重写）
+    const q = new URLSearchParams(location.search);
+    q.delete('page');
+    const qs = q.toString();
+    history[push ? 'pushState' : 'replaceState']({ dsConv: state.currentId || null }, '', target + (qs ? '?' + qs : ''));
   } catch {}
 }
 
@@ -667,9 +683,101 @@ function ensureConversation() {
   return c;
 }
 
-/** 一次渲染多少条消息（从尾部算）。长会话全量建 DOM 一次要 500ms 以上，必须截断 */
-const RENDER_TAIL = 120;
-const RENDER_GROW = 120;
+/** 对话页每页最多渲染多少条消息（按对话组切页，组不拆开；单组超长时独占一页） */
+const CHAT_PAGE_SIZE = 120;
+/** 对话内搜索状态（全对话范围，跨所有页） */
+const chatFind = { q: '', hits: [], idx: -1, pending: null };
+
+/** 把可见分支链按「对话组」切开：每条 user 开启新组，包含其后到下一条 user 之前的所有消息 */
+function chatGroups(list) {
+  const groups = [];
+  let cur = null;
+  for (let i = 0; i < list.length; i++) {
+    if (!cur || list[i].role === 'user') {
+      cur = { start: i, end: i + 1 };
+      groups.push(cur);
+    } else {
+      cur.end = i + 1;
+    }
+  }
+  return groups;
+}
+
+/** 按对话组切页：每页最多 CHAT_PAGE_SIZE 条，组不拆开；单组超长独占一页 */
+function chatPages(list) {
+  const pages = [];
+  let cur = null;
+  let count = 0;
+  for (const g of chatGroups(list)) {
+    const size = g.end - g.start;
+    if (cur && count + size > CHAT_PAGE_SIZE) { pages.push(cur); cur = null; count = 0; }
+    if (!cur) { cur = { start: g.start, end: g.end }; count = 0; }
+    cur.end = g.end;
+    count += size;
+  }
+  if (cur) pages.push(cur);
+  return pages;
+}
+
+/** 消息下标所在页码（1-based） */
+function chatPageOfIndex(list, idx) {
+  const pages = chatPages(list);
+  for (let i = 0; i < pages.length; i++) if (idx < pages[i].end) return i + 1;
+  return Math.max(1, pages.length);
+}
+
+/** 地址栏 ?page=N；缺省 / 非法返回 0（= 跟随最后一页） */
+function pageFromUrl() {
+  const n = Number(new URLSearchParams(location.search).get('page'));
+  return Number.isInteger(n) && n >= 1 ? n : 0;
+}
+
+/** 把当前页写进网址 ?page=N（不新增历史记录）；保留其余参数 */
+function syncChatPageUrl(page) {
+  try {
+    const u = new URL(location.href);
+    if (u.searchParams.get('page') === String(page)) return;
+    u.searchParams.set('page', String(page));
+    history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+  } catch { /* file:// 等环境忽略 */ }
+}
+
+/** 对话页分页条（样式复用上下文编辑器的分页条） */
+function chatPager(page, pageCount, total, groups) {
+  const prev = h('button', { class: 'ctxedit-pgbtn', type: 'button', text: '‹ 上一页' });
+  prev.disabled = page <= 1;
+  prev.addEventListener('click', () => goChatPage(page - 1));
+  const next = h('button', { class: 'ctxedit-pgbtn', type: 'button', text: '下一页 ›' });
+  next.disabled = page >= pageCount;
+  next.addEventListener('click', () => goChatPage(page + 1));
+  const sel = h('select', { class: 'ctxedit-pgsel', title: '跳到指定页' });
+  for (let i = 1; i <= pageCount; i++) {
+    const o = h('option', { value: String(i), text: `第 ${i} 页` });
+    if (i === page) o.selected = true;
+    sel.append(o);
+  }
+  sel.addEventListener('change', () => goChatPage(Number(sel.value) || 1));
+  return h('div', { class: 'ctxedit-pager chat-pager' }, [
+    prev,
+    h('span', { class: 'ctxedit-pginfo', text: `第 ${page} / ${pageCount} 页 · 共 ${total} 条 / ${groups} 组（每页最多 ${CHAT_PAGE_SIZE} 条，按对话组切页）` }),
+    next,
+    sel,
+  ]);
+}
+
+/** 切到指定页（1-based）：页码写进网址；到最后一页时恢复跟随输出 */
+function goChatPage(p) {
+  const conv = currentConversation();
+  if (!conv) return;
+  const pages = chatPages(visibleMessages(conv));
+  const n = Math.max(1, Math.min(pages.length, p));
+  state.chatPage = n >= pages.length ? 0 : n;
+  if (n >= pages.length) state.followBottom = true;
+  state.chatScroll = 'top';
+  renderChat();
+  els.chatView.scrollTop = 0;
+  if (n >= pages.length) requestAnimationFrame(() => scrollToBottom());
+}
 
 function renderChat() {
   const conv = currentConversation();
@@ -681,18 +789,30 @@ function renderChat() {
     els.viewInner.append(welcomeView());
     return;
   }
-  // 换会话时复位窗口
+  // 换会话时按地址栏 ?page=N 恢复分页（缺省 = 跟随最后一页）；搜索命中清空重算
   if (state.renderConvId !== conv.id) {
     state.renderConvId = conv.id;
-    state.renderLimit = RENDER_TAIL;
+    state.chatPage = pageFromUrl();
+    chatFind.pending = null;
+    chatFind.hits = chatFind.q.trim() ? chatFindHits(conv, chatFind.q) : [];
+    chatFind.idx = chatFind.hits.length ? 0 : -1;
+    updateChatFindCount();
   }
-  const limit = state.renderLimit || RENDER_TAIL;
-  let start = Math.max(0, all.length - limit);
-  // 别从工具轮中间切：往前退到最近的 user 消息，否则顶上会露半截工具卡片
-  while (start > 0 && all[start].role !== 'user') start--;
-  const list = start > 0 ? all.slice(start) : all;
-  const hidden = all.length - list.length;
-  if (hidden > 0) els.viewInner.append(earlierBar(hidden));
+  const pages = chatPages(all);
+  const lastPage = pages.length;
+  const onLast = state.chatPage > 0 && state.chatPage < lastPage ? false : true;
+  const page = onLast ? lastPage : state.chatPage;
+  if (onLast) state.chatPage = 0;
+  syncChatPageUrl(page);
+
+  const pg = pages[page - 1];
+  const list = all.slice(pg.start, pg.end);
+  const wantScroll = state.chatScroll;
+  state.chatScroll = null;
+  const pendingHit = chatFind.pending;
+  chatFind.pending = null;
+
+  if (pages.length > 1) els.viewInner.append(chatPager(page, lastPage, all.length, chatGroups(all).length));
   const versions = messageVersions(conv);
   // 先规划：连续「纯工具」往返连同紧随其后的收尾正文合并成一条助手消息
   //（官方风格：工具调用、思考、正文在同一条回答里，用量也只显示一行）
@@ -720,40 +840,162 @@ function renderChat() {
       : messageView(it.m, versions);
     if (node) els.viewInner.append(node);
   }
-  requestAnimationFrame(() => scrollToBottom());
-  hydrateMermaid(els.viewInner).then(() => requestAnimationFrame(() => scrollToBottom()));
+  if (pages.length > 1) els.viewInner.append(chatPager(page, lastPage, all.length, chatGroups(all).length));
+
+  const applyScroll = () => {
+    if (pendingHit) {
+      const node = findMsgNode(pendingHit);
+      if (node) { flashFindNode(node); return; }
+    }
+    if (wantScroll === 'top' && page < lastPage) {
+      els.chatView.scrollTop = 0;
+      return;
+    }
+    if (onLast) scrollToBottom();
+  };
+  requestAnimationFrame(applyScroll);
+  if (onLast && !pendingHit) {
+    hydrateMermaid(els.viewInner).then(() => requestAnimationFrame(() => {
+      if (state.currentId === conv.id && state.chatPage === 0) scrollToBottom();
+    }));
+  }
 }
 
-/** 顶部「显示更早」按钮 */
-function earlierBar(hidden) {
-  const bar = h('button', { class: 'load-earlier', type: 'button', text: `显示更早的 ${hidden} 条消息` });
-  bar.addEventListener('click', () => {
-    state.renderLimit = (state.renderLimit || RENDER_TAIL) + RENDER_GROW;
-    growRenderWindow();
+/* ------------------------------ 对话内搜索 ------------------------------ */
+/** 在整个对话（当前分支链的全部消息，跨所有页）里找匹配的消息 */
+function chatFindHits(conv, q) {
+  const needle = String(q || '').trim().toLowerCase();
+  if (!needle) return [];
+  const hits = [];
+  visibleMessages(conv).forEach((m, i) => {
+    if (m.role === 'tool') return;
+    if (String(m.content || '').toLowerCase().includes(needle)) hits.push({ id: m.id, index: i });
   });
-  return bar;
+  return hits;
 }
 
-/** 扩大渲染窗口并保持视口位置不跳（往上贴住原来那条） */
-function growRenderWindow() {
-  const view = els.chatView;
-  if (!view) return;
-  const prevH = view.scrollHeight;
-  const prevT = view.scrollTop;
-  state.followBottom = false;
-  renderChat();
-  requestAnimationFrame(() => {
-    view.scrollTop = prevT + (view.scrollHeight - prevH);
-  });
+/** 消息节点（合并后的工具轮节点用 data-ids 记住组内全部消息 id） */
+function findMsgNode(id) {
+  if (!id) return null;
+  const nodes = els.viewInner.querySelectorAll('.msg[data-id], .msg[data-ids]');
+  for (const n of nodes) {
+    if (n.getAttribute('data-id') === id) return n;
+    const ids = n.getAttribute('data-ids');
+    if (ids && (' ' + ids + ' ').includes(' ' + id + ' ')) return n;
+  }
+  return null;
 }
 
-/** 还有更早的消息没渲染 */
-function hasHiddenEarlier() {
+function flashFindNode(node) {
+  node.scrollIntoView({ block: 'center', behavior: 'auto' });
+  node.classList.remove('find-flash');
+  void node.offsetWidth;   // 重启动画
+  node.classList.add('find-flash');
+  clearTimeout(flashFindNode._t);
+  flashFindNode._t = setTimeout(() => node.classList.remove('find-flash'), 1800);
+}
+
+function updateChatFindCount() {
+  const n = chatFind.hits.length;
+  const hasQ = Boolean(chatFind.q.trim());
+  els.chatFindCount.textContent = !hasQ ? '' : (n ? `${chatFind.idx >= 0 ? chatFind.idx + 1 : '-'} / ${n}` : '无匹配');
+  els.chatFindPrev.disabled = els.chatFindNext.disabled = !n;
+}
+
+/** 跳到第 i 个命中（可循环）：不在当前页就先切页，再滚动高亮 */
+function gotoChatHit(i) {
   const conv = currentConversation();
-  if (!conv) return false;
+  const n = chatFind.hits.length;
+  if (!conv || !n) return;
+  const idx = ((i % n) + n) % n;
+  chatFind.idx = idx;
+  updateChatFindCount();
+  const hit = chatFind.hits[idx];
   const all = visibleMessages(conv);
-  const limit = state.renderLimit || RENDER_TAIL;
-  return all.length > limit;
+  const gi = all.findIndex((m) => m.id === hit.id);
+  if (gi < 0) return;
+  const pages = chatPages(all);
+  const lastPage = pages.length;
+  const curPage = state.chatPage > 0 && state.chatPage < lastPage ? state.chatPage : lastPage;
+  const targetPage = chatPageOfIndex(all, gi);
+  if (targetPage === curPage) {
+    const node = findMsgNode(hit.id);
+    if (node) flashFindNode(node);
+    return;
+  }
+  chatFind.pending = hit.id;
+  if (targetPage >= lastPage) {
+    state.chatPage = 0;
+    state.followBottom = true;
+  } else {
+    state.chatPage = targetPage;
+    state.chatScroll = null;
+  }
+  renderChat();
+}
+
+function openChatFind(open) {
+  if (!els.chatFind) return;
+  els.chatFind.classList.toggle('hidden', !open);
+  if (open) {
+    els.chatFindInput.focus();
+    els.chatFindInput.select();
+  }
+}
+
+function closeChatFind() {
+  if (!els.chatFind) return;
+  openChatFind(false);
+  chatFind.q = '';
+  chatFind.hits = [];
+  chatFind.idx = -1;
+  chatFind.pending = null;
+  els.chatFindInput.value = '';
+  updateChatFindCount();
+  els.viewInner.querySelectorAll('.find-flash').forEach((n) => n.classList.remove('find-flash'));
+}
+
+/** 按当前输入重算命中（不跳转） */
+function refreshChatFind() {
+  const conv = currentConversation();
+  chatFind.hits = conv ? chatFindHits(conv, chatFind.q) : [];
+  if (chatFind.idx >= chatFind.hits.length) chatFind.idx = chatFind.hits.length - 1;
+  updateChatFindCount();
+}
+
+function wireChatFind() {
+  if (!els.chatFindInput) return;
+  els.btnFindChat?.addEventListener('click', () => {
+    openChatFind(els.chatFind.classList.contains('hidden'));
+  });
+  els.chatFindClose?.addEventListener('click', closeChatFind);
+  els.chatFindInput.addEventListener('input', () => {
+    chatFind.q = els.chatFindInput.value;
+    chatFind.hits = [];
+    chatFind.idx = -1;
+    refreshChatFind();
+    if (!chatFind.hits.length) return;
+    // 从当前页往后找第一条命中，找不到再回到第一条
+    const conv = currentConversation();
+    if (!conv) return;
+    const all = visibleMessages(conv);
+    const pages = chatPages(all);
+    const cur = state.chatPage > 0 && state.chatPage < pages.length ? state.chatPage : pages.length;
+    const start = (pages[cur - 1] || { start: 0 }).start;
+    let k = chatFind.hits.findIndex((x) => x.index >= start);
+    if (k < 0) k = 0;
+    gotoChatHit(k);
+  });
+  els.chatFindInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (chatFind.hits.length) gotoChatHit(chatFind.idx + (e.shiftKey ? -1 : 1));
+    } else if (e.key === 'Escape') {
+      closeChatFind();
+    }
+  });
+  els.chatFindPrev?.addEventListener('click', () => gotoChatHit(chatFind.idx - 1));
+  els.chatFindNext?.addEventListener('click', () => gotoChatHit(chatFind.idx + 1));
 }
 
 /**
@@ -764,6 +1006,7 @@ function hasHiddenEarlier() {
 function appendMessageNode(m) {
   const conv = currentConversation();
   if (!conv || !m) return false;
+  if (state.chatPage > 0) return false;   // 正在看历史页：新消息落在最后一页，不能往当前页末尾追加
   if (m.role === 'tool' || isToolOnlyMessage(m)) return false;
   if (!els.viewInner.querySelector('.msg')) return false;   // 欢迎页
   const list = visibleMessages(conv);
@@ -1073,7 +1316,10 @@ function isToolOnlyMessage(m) {
 function toolRunView(msgs, answer, versions) {
   // data-id 用收尾正文的 id：流式渲染要靠它定位这一条气泡
   const tail = answer || msgs[msgs.length - 1];
-  const wrap = h('div', { class: 'msg assistant' + (answer ? ' merged' : ' toolrun'), 'data-id': tail.id });
+  // data-ids 记下合并进这条气泡的全部消息 id（对话内搜索命中其中任意一条都能定位过来）
+  const ids = msgs.map((m) => m.id);
+  if (answer && !ids.includes(answer.id)) ids.push(answer.id);
+  const wrap = h('div', { class: 'msg assistant' + (answer ? ' merged' : ' toolrun'), 'data-id': tail.id, 'data-ids': ids.join(' ') });
   const body = h('div', { class: 'body' });
   // 按发生顺序逐轮渲染：思考 → 该轮自己的工具调用组。
   // 不能跨轮把工具调用收集到一起，否则会变成「所有思考 → 所有工具 → 正文」，顺序全乱。
@@ -2356,6 +2602,9 @@ async function sendMessage({ continueMode = false, prefix = '' } = {}) {
   autoGrow();
 
   // 乐观插入：先把用户这句话挂上链并渲染，不等服务端第一帧
+  // （不管之前翻在哪一页，发新消息都回到最后一页跟随输出）
+  state.chatPage = 0;
+  state.followBottom = true;
   const userMsg = { id: uid('u'), role: 'user', content: text, attachments, createdAt: Date.now() };
   appendBranch(conv, chainTail(conv)?.id ?? null, [userMsg]);
   conv.updatedAt = Date.now();
@@ -2406,6 +2655,8 @@ async function regenerate(m) {
   const conv = currentConversation();
   if (!conv) return;
   normalizeConv(conv);
+  state.chatPage = 0;          // 重生成后回到最后一页看新回答
+  state.followBottom = true;
   // 旧回答保留，服务端会在同一父节点下挂一条新分支（版本切换器照旧可用）
   await startRun({ conv, mode: 'regenerate', targetId: m.id });
 }
@@ -2422,6 +2673,8 @@ async function continueGeneration(m) {
   normalizeConv(conv);
   cutAfter(conv, m.id);
   m.streaming = true;
+  state.chatPage = 0;          // 续写后回到最后一页看新内容
+  state.followBottom = true;
   renderChat();
   await startRun({ conv, mode: 'continue', targetId: m.id });
 }
@@ -2462,6 +2715,8 @@ function startEdit(m) {
     // 编辑后作为同一父节点下的新分支，原提问与原回答都保留；本地先插，服务端沿用同一 id
     const edited = { ...m, id: uid('u'), content: text, attachments: editAtts.slice(), createdAt: Date.now() };
     appendBranch(conv, m.parentId ?? null, [edited]);
+    state.chatPage = 0;          // 编辑重发后回到最后一页看新回答
+    state.followBottom = true;
     renderChat();
     startRun({ conv, mode: 'edit', targetId: m.id, input: { text, attachments: editAtts.slice(), clientId: edited.id } });
   };
@@ -2535,13 +2790,6 @@ const STICK_ENTER = 24;
 const STICK_LEAVE = 120;
 function wireStickToBottom() {
   els.chatView.addEventListener('scroll', () => {
-    // 滚到顶自动补更早的消息（往上翻看历史时不用点按钮）
-    if (els.chatView.scrollTop < 48 && hasHiddenEarlier() && !state._growing) {
-      state._growing = true;
-      setTimeout(() => { state._growing = false; }, 200);
-      state.renderLimit = (state.renderLimit || RENDER_TAIL) + RENDER_GROW;
-      growRenderWindow();
-    }
     const view = els.chatView;
     const dist = view.scrollHeight - view.scrollTop - view.clientHeight;
     if (dist <= STICK_ENTER) state.followBottom = true;
@@ -3338,6 +3586,7 @@ function wireSwipe() {
 
 function wire() {
   wireStickToBottom();
+  wireChatFind();
   els.prompt.addEventListener('input', () => {
     // 按会话实时记草稿，切到别的对话再切回来能恢复；欢迎页（无会话）不记
     if (state.currentId) draftText.set(state.currentId, els.prompt.value);

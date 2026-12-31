@@ -178,6 +178,9 @@
       <span class="topbar-badge hidden" id="mockBadge">演示模式</span>
       <span class="topbar-badge hidden" id="streamBadge">生成中…</span>
       <div class="spacer"></div>
+      <button class="icon-btn" id="btnFindChat" title="在对话中搜索" aria-label="在对话中搜索">
+        <svg class="icon"><use href="#i-search"/></svg>
+      </button>
       <button class="model-select" id="btnModel" title="切换模型">
         <span class="name" id="modelName">DeepSeek-V4.1-Flash</span>
         <svg class="icon chev"><use href="#i-chevron"/></svg>
@@ -189,6 +192,15 @@
         <svg class="icon"><use href="#i-moon"/></svg>
       </button>
     </header>
+
+    <div class="chat-find hidden" id="chatFind">
+      <svg class="icon"><use href="#i-search"/></svg>
+      <input id="chatFindInput" type="search" placeholder="在整个对话中搜索（回车下一个，Shift+回车上一个）" autocomplete="off" spellcheck="false" aria-label="在对话中搜索">
+      <span class="chat-find-count" id="chatFindCount"></span>
+      <button class="icon-btn" id="chatFindPrev" title="上一个（Shift+Enter）" aria-label="上一个">‹</button>
+      <button class="icon-btn" id="chatFindNext" title="下一个（Enter）" aria-label="下一个">›</button>
+      <button class="icon-btn" id="chatFindClose" title="关闭搜索" aria-label="关闭搜索">×</button>
+    </div>
 
     <div class="chat-view" id="chatView">
       <div class="view-inner" id="viewInner"></div>

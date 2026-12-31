@@ -3096,3 +3096,63 @@ body.settings-standalone #app { display: none !important; }
   margin-top: 8px; font-size: 12px; line-height: 1.6;
   color: var(--label-tertiary);
 }
+
+/* 对话组（每条 user 开启一组，组不跨页）：组头 + 组内消息卡 */
+.ctxedit-group {
+  border: 1px solid var(--bg-hover); border-radius: 14px;
+  background: var(--bg-layer-2); padding: 8px 10px 2px; margin-bottom: 12px;
+}
+.ctxedit-group-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 8px; min-width: 0; }
+.ctxedit-group-title { flex: none; font-size: 12px; font-weight: 600; color: var(--label-secondary); }
+.ctxedit-group-preview {
+  flex: 1; min-width: 0; font-size: 12px; color: var(--label-tertiary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ctxedit-group-meta { flex: none; margin-left: auto; font-size: 12px; color: var(--label-tertiary); white-space: nowrap; }
+
+/* 全对话搜索框（标题栏里） */
+.ctxedit-find { display: flex; align-items: center; gap: 4px; }
+.ctxedit-find-input {
+  width: 170px; height: 28px; padding: 0 8px; font-size: 12px;
+  border: 1px solid var(--bg-hover); border-radius: 8px;
+  background: var(--bg-layer-2); color: var(--label-primary); outline: none;
+}
+.ctxedit-find-input:focus { border-color: var(--brand-primary); }
+.ctxedit-find-count { min-width: 40px; text-align: center; font-size: 12px; color: var(--label-tertiary); }
+.ctxedit-find-btn {
+  width: 24px; height: 24px; padding: 0; line-height: 1; font-size: 14px;
+  border: 1px solid var(--bg-hover); border-radius: 6px;
+  background: var(--bg-layer-2); color: var(--label-secondary); cursor: pointer;
+}
+.ctxedit-find-btn:hover:not(:disabled) { color: var(--brand-primary); border-color: var(--brand-primary); }
+.ctxedit-find-btn:disabled { opacity: .45; cursor: default; }
+@media (max-width: 760px) {
+  .ctxedit-head-bar { flex-wrap: wrap; }
+  .ctxedit-tools { flex: 1 1 100%; flex-wrap: wrap; }
+  .ctxedit-find { flex: 1 1 100%; }
+  .ctxedit-find-input { flex: 1; width: auto; min-width: 0; }
+}
+
+/* ---------------- 对话页分页条 + 对话内搜索 ---------------- */
+.chat-pager { margin: 4px auto 14px; }
+.view-inner > .chat-pager:last-child { margin-bottom: 24px; }
+.chat-find {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 16px; border-bottom: 1px solid var(--bg-hover);
+  background: var(--bg-base); flex: none;
+}
+.chat-find > .icon { width: 14px; height: 14px; color: var(--label-tertiary); flex: none; }
+.chat-find input {
+  flex: 1; min-width: 0; height: 28px; font-size: 13px;
+  border: 1px solid var(--bg-hover); border-radius: 8px; padding: 0 8px;
+  background: var(--bg-layer-2); color: var(--label-primary); outline: none;
+}
+.chat-find input:focus { border-color: var(--brand-primary); }
+.chat-find-count { min-width: 44px; text-align: center; font-size: 12px; color: var(--label-tertiary); }
+.chat-find .icon-btn { width: 24px; height: 24px; font-size: 15px; line-height: 1; }
+@keyframes findFlash {
+  0% { box-shadow: 0 0 0 0 rgba(77, 107, 254, 0); }
+  15% { box-shadow: 0 0 0 3px var(--brand-primary); }
+  100% { box-shadow: 0 0 0 3px rgba(77, 107, 254, 0); }
+}
+.msg.find-flash { border-radius: 12px; animation: findFlash 1.6s ease; }
