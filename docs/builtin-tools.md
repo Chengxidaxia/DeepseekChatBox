@@ -1,6 +1,6 @@
 # 内置工具清单
 
-> v1.19.1 内置 **47 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
+> v1.19.2 内置 **47 个工具**，全部由内置插件 `cdcptools` 注册（命名空间 `cdcptools`），
 > 模型侧仍然是裸名调用（`current_time` 等），与历史行为完全兼容。
 > 本页由 `scripts/gen-docs.mjs` 从 `server/cpl/builtin/tools/defs.cjs` 生成。
 
@@ -10,7 +10,7 @@
 | `list_models` | 无参数 |
 | `current_time` | 无参数 |
 | `peak_status` | 峰谷时段与下次切换时间。 |
-| `compress_history` | 压缩较早上下文：只处理当前选中分支，摘要成一段，返回新消息序列与节省的 token。 |
+| `compress_history` | 压缩较早上下文：只压当前选中分支，摘要成一段，返回新消息序列与节省的 token。 |
 | `search_history` | 搜索历史对话。scope=local 当前对话；global 全部（默认）。 |
 | `usage_stats` | 用量统计。scope=local 当前对话；global 全部（默认）。 |
 | `web_search` | `query, count?` |

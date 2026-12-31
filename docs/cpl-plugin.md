@@ -1,6 +1,6 @@
 # CPL 插件开发指南
 
-> 适用于 Mindwave ChatBox **v1.19.1**（uniqueVersion `101901`）。
+> 适用于 Mindwave ChatBox **v1.19.2**（uniqueVersion `101902`）。
 > CPL（ChatBox Plugin Loader）是内置的扩展加载器，插件以 **zip** 安装，可启停、卸载、热重载。
 > 一共六种写法：**json**（`contents/`）、**js** / **ts** / **py** / **lua** / **ruby**（`scripts/`，后四种可调 `cdcp`）。
 
